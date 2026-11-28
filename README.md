@@ -265,7 +265,7 @@ $env:EVAL_TOKEN = "<jwt from POST /api/auth/token>"
 
 Exit codes: `0` ok, `1` regression, `2` bad arguments or unreadable input. A pipeline change must pass the run against the committed baseline before merge. Failed retrievals are logged, score 0 and are listed in the report instead of aborting the run.
 
-Current state: retrieval metrics only. Faithfulness is not measured yet (S4 T3), the live mode reads `citations[].source` from `POST /api/rag/query`, and `eval/golden-set.example.json` is invented sample data showing the format; the real golden set (30+ pairs) and the committed baseline report follow once ingestion (S1 T1) provides the sample documents.
+Current state: retrieval metrics only. Faithfulness is not measured yet (S4 T3), the live mode reads `citations[].source` from `POST /api/rag/query`, and `eval/golden-set.example.json` is invented sample data showing the format; the real golden set is `eval/golden-set.json` (42 questions over the six PDFs in `sample-docs/`, 10 of them unanswerable; evidence in `eval/GOLDEN-SET.md`). The committed baseline report follows once ingestion (S1 T1) and retrieval run end to end.
 
 ### Tests
 ```powershell
