@@ -39,3 +39,7 @@ management:
     web:
       exposure:
         include: health,info
+
+rag:
+  grounding:
+    min-similarity: 0.35   # calibrate on the golden set (S4 T4); below it the question is refused
