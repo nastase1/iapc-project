@@ -153,6 +153,18 @@ All client calls go through `http://localhost:8080`.
 
 ---
 
+## 🛡️ Ingested content sanitization (`gateway-ingestion-service`)
+
+HTML documents are passed through `ContentSanitizer` (`com.edupulse.gateway.ingestion.security`) by `DocumentParserService` before text extraction, so active content never reaches the chunks or the LLM context. It removes `script`, `style`, `noscript`, `iframe`, `frame`, `object`, `embed`, `applet`, `form` and `template` elements together with their content, `on*` event handlers, `javascript:` URLs and images, and keeps only `http`/`https` links. `sanitizeToText` returns the visible text only. Covered by `ContentSanitizerTest` (plain content kept, scripts and handlers removed, null and empty input).
+
+Not provided: fetching external sources (URL validation, allowlist, SSRF protection, timeouts and size limits for web pages and remote PDFs). That code was removed from this repository; any feature that downloads documents from the internet must add its own controls before use.
+
+```powershell
+.\mvnw.cmd -pl gateway-ingestion-service test
+```
+
+---
+
 ## 🔎 audit-analytics-service (Member 3)
 
 ### Gap analysis (agentic workflow)
