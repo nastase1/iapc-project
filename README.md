@@ -145,7 +145,8 @@ All client calls go through `http://localhost:8080`.
 * **Token budget:** retrieved chunks are taken first (rank order), then neighbors, nearest first, alternating before/after. A chunk that does not fit is skipped. `Passage.tokens` is the sum of the chunk tokens before overlap removal, so the real size is never above the budget. The default counter `NeighborStitcher.APPROX_TOKENS` is a rough 4 chars/token; pass the real tokenizer when available.
 * **Boundaries:** a neighbor must have the same `docId` and `version` as the hit and the requested `chunk_index`, whatever the lookup returns, so stitching never crosses documents or mixes versions.
 * **Edges:** first chunk (no previous), last chunk (no next) and single-chunk documents are covered by tests.
-* **Integration (TODO):** implement `ChunkNeighborLookup` on top of pgvector (`doc_id`, `version`, `chunk_index` metadata, from S1 T1) and call the stitcher after reranking. Tests use an in-memory lookup.
+* **Lookup:** `JdbcChunkNeighborLookup` reads neighbors from the `vector_store` table written by ingestion (`doc_id`, `version`, `chunk_index`, `tenant_id` in `metadata`). It is always scoped to the request's tenant (create it with `ChunkNeighborLookupFactory.forTenant`), and a database failure degrades to "no neighbor" instead of failing the query. Unit tests mock the JDBC layer; a real-database test runs when `EDUPULSE_IT_DB` is set (for example `jdbc:postgresql://localhost:5434/edupulse_db`, with `docker/postgres` running).
+* **Integration (TODO):** call the stitcher after reranking in the query pipeline.
 
 ```powershell
 .\mvnw.cmd -pl rag-query-service test
