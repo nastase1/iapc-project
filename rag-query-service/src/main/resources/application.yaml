@@ -51,3 +51,7 @@ rag:
     timeout: 3s
   grounding:
     min-similarity: 0.35   # calibrate on the golden set (S4 T4); below it the question is refused
+  pipeline:
+    stitch-window: 1        # neighbors on each side of a retrieved chunk (0 = off)
+    token-budget: 3000      # max tokens of stitched context sent to the model
+    min-overlap-chars: 20   # shortest chunk overlap removed when stitching

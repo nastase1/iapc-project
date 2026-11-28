@@ -146,7 +146,8 @@ All client calls go through `http://localhost:8080`.
 * **Boundaries:** a neighbor must have the same `docId` and `version` as the hit and the requested `chunk_index`, whatever the lookup returns, so stitching never crosses documents or mixes versions.
 * **Edges:** first chunk (no previous), last chunk (no next) and single-chunk documents are covered by tests.
 * **Lookup:** `JdbcChunkNeighborLookup` reads neighbors from the `vector_store` table written by ingestion (`doc_id`, `version`, `chunk_index`, `tenant_id` in `metadata`). It is always scoped to the request's tenant (create it with `ChunkNeighborLookupFactory.forTenant`), and a database failure degrades to "no neighbor" instead of failing the query. Unit tests mock the JDBC layer; a real-database test runs when `EDUPULSE_IT_DB` is set (for example `jdbc:postgresql://localhost:5434/edupulse_db`, with `docker/postgres` running).
-* **Integration (TODO):** call the stitcher after reranking in the query pipeline.
+* **Pipeline:** `RagPipeline.answer(question, tenantId, retrieved)` runs, in order: similarity prefilter (`rag.grounding.min-similarity`), rerank top-N to top-k (`rag.rerank.*`), neighbor stitching (`rag.pipeline.*`), grounded answer with `[n]` citations. With nothing above the threshold it refuses before any rerank or LLM call. A stitched passage inherits the best similarity of the retrieved chunks it contains. Retrieval itself (hybrid search, metadata filters) is upstream and not part of this class.
+* **Integration (TODO):** `ComplianceRagController` still returns a stub; call `RagPipeline` from it once retrieval returns `RetrievedChunk`s.
 
 ```powershell
 .\mvnw.cmd -pl rag-query-service test
