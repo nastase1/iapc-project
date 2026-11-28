@@ -1,4 +1,4 @@
-package com.edupulse.rag.postretrieval;
+package com.edupulse.audit.postretrieval;
 
 /**
  * A stitched context passage: one or more adjacent chunks of a single document, overlap removed.

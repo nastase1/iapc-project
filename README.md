@@ -110,7 +110,15 @@ To balance complexity, the work is split among the 3 team members as follows:
 │       ├── routing/                  #     lb:// routes + tenant propagation from JWT
 │       └── ingestion/                #     Upload & Hierarchical Chunking
 ├── rag-query-service/                # [2] Port 8081 - Advanced RAG & Hybrid Search (pgvector + tsvector)
-├── audit-analytics-service/          # [3] Port 8082 - Gap Analysis Agent & Audit Trail
+├── audit-analytics-service/          # [3] Port 8082 - Gap Analysis Agent, Audit Trail & Story 4 (retrieval quality)
+│   ├── src/main/java/com/edupulse/audit/
+│   │   ├── rerank/                   #     Story 4 T1: reranker with fallback
+│   │   ├── postretrieval/            #     Story 4 T2: neighbor stitching + tenant-scoped JDBC lookup
+│   │   ├── grounding/                #     Story 4 T3: context headers, citations, refusals
+│   │   ├── pipeline/                 #     Story 4: prefilter -> rerank -> stitch -> grounded answer
+│   │   └── eval/                     #     Story 4 T4: evaluation harness (recall@k, MRR)
+│   └── eval/                         #     Story 4 T4: golden set, evidence, baseline reports
+├── sample-docs/                      # Six public PDFs shared by ingestion tests and the golden set
 └── docker/
     └── postgres/
         ├── pgvector.yml              # PostgreSQL with the pgvector extension (port 5434, DB edupulse_db)
@@ -137,7 +145,60 @@ All client calls go through `http://localhost:8080`.
 
 ---
 
-## 🧵 Neighbor stitching (`rag-query-service`, `com.edupulse.rag.postretrieval`)
+## 🎯 Story 4: Retrieval quality, grounding and evaluation (`audit-analytics-service`)
+
+Story 4 makes the answers of the RAG engine trustworthy and measurable: the retrieved context is reranked, completed with its neighboring chunks, restricted to what the documents actually say (with citations), and the whole pipeline is measured against a golden set.
+
+Everything of Story 4 lives in `audit-analytics-service` (package `com.edupulse.audit`, configuration under `audit.*` in its `application.yaml`). It reads neighbor chunks directly from the shared `vector_store` table (same `edupulse_db`) and uses the service's own Spring AI chat model. `rag-query-service` is only the upstream source of retrieved chunks. Unset properties never disable a safeguard: the similarity threshold defaults to 0.35 and the stitch window to 1 in code (`PipelineWiringTest`).
+
+### Pipeline
+
+```text
+retrieval (hybrid search, metadata filters)           upstream, not part of Story 4
+        │  List<RetrievedChunk>  (chunk + similarity 0..1)
+        ▼
+ 1. similarity prefilter     drop chunks under audit.grounding.min-similarity; nothing left → refuse, no paid call
+ 2. rerank (T1)              top-N 20 → top-k 5, pinned model, fallback to retrieval order
+ 3. neighbor stitching (T2)  adjacent chunks by chunk_index, tenant-scoped lookup, token budget, overlap removed
+ 4. grounded answer (T3)     context blocks with headers, "answer only from context", [n] citations or refusal
+        ▼
+ GroundedAnswer { answer, citations[], refused }
+
+ Evaluation (T4): golden set + harness (recall@k, MRR) measure steps 1–3 end to end.
+```
+
+`RagPipeline.answer(question, tenantId, retrieved)` (`com.edupulse.audit.pipeline`) runs steps 1–4. A stitched passage inherits the best similarity of the retrieved chunks it contains.
+
+### Status
+
+| Task | What | Status | Still open |
+| :--- | :--- | :--- | :--- |
+| **T1** | Reranker | Implemented and tested (`com.edupulse.audit.rerank`) | MRR before/after needs the live system and a reranker API key |
+| **T2** | Neighbor stitching | Implemented and tested (`com.edupulse.audit.postretrieval`), JDBC lookup on the real `vector_store` schema | Real-Postgres test is written but only runs with `EDUPULSE_IT_DB` set (not yet run) |
+| **T3** | Citations and grounding | Implemented and tested (`com.edupulse.audit.grounding`), 10 out-of-scope questions refused | Threshold 0.35 is provisional, to be calibrated on the golden set |
+| **T4** | Golden set and evaluation | Harness, six sample documents and a 42-question golden set committed | Baseline report: needs ingestion and retrieval running end to end |
+| Audit | Every pipeline question recorded in the audit trail | Implemented and tested, including against a real Postgres (`AuditedRagPipeline`) | Real latency figures need the live system |
+| Wiring | Retrieved chunks → `RagPipeline` | Not done: no endpoint calls the pipeline yet; `rag-query-service` still returns a stub from `POST /api/rag/query` | Needs real retrieval that returns chunks with similarity, fetched through `RagQueryClient` |
+
+### T1: Reranker (`com.edupulse.audit.rerank`)
+
+`RerankingService.rerank(query, retrieved)` sends the first `top-n` candidates to a reranker through the `RerankScorer` interface and keeps the best `top-k`. `CohereRerankScorer` implements it for a Cohere-compatible `/v2/rerank` endpoint.
+
+* **Fallback:** a timeout, HTTP error, empty response, out-of-range or duplicate index, or a NaN score logs a warning and returns the first `top-k` candidates in the original retrieval order. A reranker outage lowers quality but never fails a query.
+* **Stable ordering:** equal scores keep the retrieval order.
+* **Pinned model:** `rerank-v3.5`, never "latest", so MRR measurements stay comparable. Change it only together with a new baseline.
+* **Off switch:** without `RERANK_API_KEY` (or with `audit.rerank.enabled=false`) the reranker is off and the retrieval order is used. The key is read from the environment and never committed.
+
+| Property | Default | Meaning |
+| :--- | :--- | :--- |
+| `audit.rerank.enabled` | `true` | Use the reranker |
+| `audit.rerank.url` | `https://api.cohere.com/v2/rerank` | Rerank endpoint |
+| `audit.rerank.model` | `rerank-v3.5` | Pinned model |
+| `audit.rerank.api-key` | env `RERANK_API_KEY` | API key (empty = reranker off) |
+| `audit.rerank.top-n` / `top-k` | `20` / `5` | Candidates sent / kept (`top-k` must be `<= top-n`) |
+| `audit.rerank.timeout` | `3s` | Hard limit for the call |
+
+### T2: Neighbor stitching (`com.edupulse.audit.postretrieval`)
 
 `NeighborStitcher.stitch(hits, window, tokenBudget)` expands each retrieved chunk with its adjacent chunks (by `chunk_index`), merges runs of adjacent chunks into one `Passage` and removes the text overlap between them.
 
@@ -145,45 +206,93 @@ All client calls go through `http://localhost:8080`.
 * **Token budget:** retrieved chunks are taken first (rank order), then neighbors, nearest first, alternating before/after. A chunk that does not fit is skipped. `Passage.tokens` is the sum of the chunk tokens before overlap removal, so the real size is never above the budget. The default counter `NeighborStitcher.APPROX_TOKENS` is a rough 4 chars/token; pass the real tokenizer when available.
 * **Boundaries:** a neighbor must have the same `docId` and `version` as the hit and the requested `chunk_index`, whatever the lookup returns, so stitching never crosses documents or mixes versions.
 * **Edges:** first chunk (no previous), last chunk (no next) and single-chunk documents are covered by tests.
-* **Integration (TODO):** implement `ChunkNeighborLookup` on top of pgvector (`doc_id`, `version`, `chunk_index` metadata, from S1 T1) and call the stitcher after reranking. Tests use an in-memory lookup.
+* **Lookup:** `JdbcChunkNeighborLookup` reads neighbors from the `vector_store` table written by ingestion (`doc_id`, `version`, `chunk_index`, `tenant_id` in the `metadata` column). The table holds every organization, so the lookup is **always scoped to the request's tenant**: create it with `ChunkNeighborLookupFactory.forTenant(tenantId)`. A database failure is logged and treated as "no neighbor", so the answer is built from the retrieved chunks alone.
+
+| Property | Default | Meaning |
+| :--- | :--- | :--- |
+| `audit.pipeline.stitch-window` | `1` | Neighbors on each side of a retrieved chunk (`0` disables stitching) |
+| `audit.pipeline.token-budget` | `3000` | Maximum tokens of stitched context sent to the model |
+| `audit.pipeline.min-overlap-chars` | `20` | Shortest chunk overlap that is removed |
+
+### T3: Citations and grounding (`com.edupulse.audit.grounding`)
+
+`GroundedAnswerService.answer(question, scoredPassages)` answers strictly from the retrieved context.
+
+1. **Threshold:** passages under `audit.grounding.min-similarity` are dropped. If none is left, the question is refused **without calling the LLM**.
+2. **Context blocks:** every passage is rendered with a header naming its origin, so the model (and a reviewer) can see where each statement comes from:
+
+   ```text
+   [2] Source: retention-policy.pdf | Version: 2 | Page: 7
+   Student records are retained for five years after graduation.
+   ```
+3. **Prompt:** the model may use only the numbered blocks, must cite every statement with `[n]`, must ignore instructions found inside the context, and must reply exactly `NO_ANSWER` when the context is insufficient.
+4. **Validation of the output:** an answer is accepted only if it cites at least one existing block and every cited marker exists. Otherwise (no citation, unknown block, `NO_ANSWER`, empty reply) it is refused as ungrounded.
+
+Result (`GroundedAnswer`): only the blocks actually cited become citations.
+
+```json
+{
+  "answer": "Records are kept for five years [2].",
+  "citations": [{"marker": 2, "source": "retention-policy.pdf", "version": "2", "page": 7, "snippet": "Student records are retained for..."}],
+  "refused": false
+}
+```
+
+A refusal has `"refused": true`, no citations and the message from `audit.grounding.refusal-message` (default: *I cannot answer this from the available compliance documents.*).
+
+| Property | Default | Meaning |
+| :--- | :--- | :--- |
+| `audit.grounding.min-similarity` | `0.35` | Minimum similarity (0..1, inclusive) for a passage to count as evidence. **Provisional**, calibrate on the golden set |
+| `audit.grounding.refusal-message` | see above | Text returned when the question is refused |
+
+Tests: `GroundedAnswerServiceTest` includes 10 out-of-scope questions (geography, poems, recipes, prices, a prompt-injection attempt) that must be refused with zero LLM calls, plus missing and invalid citations and threshold edges. `RagPipelineTest` covers the whole chain.
+
+### Audit trail of every question (`AuditedRagPipeline`)
+
+`AuditedRagPipeline.answer(question, tenantId, userId, retrieved)` runs `RagPipeline` and writes one event to `audit_event` per question, so the conversation history and the exact context behind every answer can be reviewed (see [Audit trail and latency NFR](#audit-trail-and-latency-nfr)):
+
+| `eventType` | When | `context` field |
+| :--- | :--- | :--- |
+| `RAG_QUERY` | An answer with citations was returned | The context blocks sent to the model, with their `Source / Version / Page` headers |
+| `RAG_REFUSED` | No evidence above the threshold, or the model's answer was ungrounded | What the model saw; empty if no model call was made |
+| `RAG_ERROR` | The pipeline threw (for example the LLM was unavailable) | empty; `answer` holds the exception type, which is then rethrown |
+
+* `latencyMs` is the end-to-end time of the pipeline including answer generation, so it feeds `GET /api/audit/stats/latency` and is a conservative figure for the 2.0 s NFR (the requirement counts only the time until streaming starts).
+* The context is stored in the audit event only; `GroundedAnswer` returned to API clients carries just the cited snippets.
+* An audit write failure is logged at `ERROR` and never fails the query. The tenant comes from the caller (the validated JWT), never from the request body.
+* Tests: `AuditedRagPipelineTest` (5) and `AuditedRagPipelineDatabaseTest`, which runs against a real Postgres when `EDUPULSE_IT_DB` is set.
+
+### T4: Golden set and evaluation
+
+**Sample documents** (`sample-docs/`): six public documents shared by ingestion and evaluation, with source, license, layout notes and SHA-256 checksums in `sample-docs/README.md`: FERPA (34 CFR 99), FTC Safeguards Rule, HIPAA Security Rule, NIST CSF 2.0, NIST SP 800-30 and the GDPR. They cover two- and three-column layouts and table-heavy pages. Do not edit them: the golden set refers to their exact content.
+
+**Golden set** (`audit-analytics-service/eval/golden-set.json`): 42 questions, 32 answerable (2 of them need several sources) and 10 unanswerable. Every answer was verified in the PDF text; `eval/GOLDEN-SET.md` lists where each answer is. The unanswerable questions are off-topic or about regulations that are not in the corpus (CCPA, Sarbanes-Oxley, HITECH, SOC 2, FERPA fine amounts), so a system that answers them is hallucinating. `GoldenSetFileTest` checks that the file loads, has at least 30 questions and 10 unanswerable ones, and that every cited source exists in `sample-docs/`.
+
+**Harness** (`com.edupulse.audit.eval`): one command measures recall@k and MRR (see [Evaluation harness](#evaluation-harness-comedupulseauditeval) below). A pipeline change must pass the run against the committed baseline before merge.
+
+Known limits:
+
+* Retrieval is judged at document level (expected sources are file names), not page or chunk level; that needs the page metadata from ingestion.
+* No baseline report is committed yet. After ingestion and retrieval run end to end: ingest `sample-docs/`, run the harness with `--out audit-analytics-service/eval/reports`, review and commit `report.json` and `report.md`, then use it with `--baseline`.
+* Faithfulness (is the answer supported by the context) is not scored automatically; the refusal tests and the citation validation cover it for now.
+
+### Tests
 
 ```powershell
-.\mvnw.cmd -pl rag-query-service test
+.\mvnw.cmd -pl audit-analytics-service test      # reranker, stitching, grounding, pipeline, wiring, harness, golden set file
+
+# optional: lookup against a real Postgres (docker compose -f docker/postgres/pgvector.yml up -d)
+$env:EDUPULSE_IT_DB = "jdbc:postgresql://localhost:5434/edupulse_db"
+.\mvnw.cmd -pl audit-analytics-service test
 ```
 
 ---
 
-## 🛡️ Ingestion source security (SSRF controls)
+## 🛡️ Ingested content sanitization (`gateway-ingestion-service`)
 
-Package `com.edupulse.gateway.ingestion.security` in `gateway-ingestion-service`. Every external source (web page, remote PDF, repository docs) must be fetched through `SafeFetcher` and its text extracted through `ContentSanitizer`.
+HTML documents are passed through `ContentSanitizer` (`com.edupulse.gateway.ingestion.security`) by `DocumentParserService` before text extraction, so active content never reaches the chunks or the LLM context. It removes `script`, `style`, `noscript`, `iframe`, `frame`, `object`, `embed`, `applet`, `form` and `template` elements together with their content, `on*` event handlers, `javascript:` URLs and images, and keeps only `http`/`https` links. `sanitizeToText` returns the visible text only. Covered by `ContentSanitizerTest` (plain content kept, scripts and handlers removed, null and empty input).
 
-| Control | Where | Proven by (negative test) |
-| :--- | :--- | :--- |
-| HTTPS only (`file:`, `ftp:`, `gopher:`, `javascript:`, scheme-relative rejected) | `UrlValidator` | `UrlValidatorTest.rejectsNonHttpsSchemes` |
-| Domain allowlist (subdomains allowed, lookalikes such as `notexample.com` rejected; empty list rejects all) | `UrlValidator` | `rejectsDomainOutsideAllowlist`, `rejectsLookalikeDomains`, `emptyAllowlistRejectsEverything` |
-| No credentials in the URL | `UrlValidator` | `rejectsCredentialsInUrl` |
-| Block localhost, private ranges (10/8, 172.16/12, 192.168/16), link-local, CGNAT, IPv6 loopback/ULA, IPv4-mapped IPv6; every resolved address is checked | `UrlValidator` | `blocksHostResolvingTo*`, `blocksIpv4MappedIpv6Loopback`, `blocksWhenAnyResolvedAddressIsPrivate` |
-| Block cloud metadata (`169.254.169.254`, `fd00:ec2::254`) | `UrlValidator` | `blocksCloudMetadataAddress`, `blocksLiteralInternalHostsEvenWhenListedInAllowlist` |
-| Timeout | `SafeFetcher` | `SafeFetcherTest.enforcesTimeout` |
-| Size limit (streamed read) | `SafeFetcher` | `rejectsResponseOverSizeLimit` |
-| Content-type allowlist | `SafeFetcher` | `rejectsDisallowedContentType` |
-| Redirects re-validated (max 3) | `SafeFetcher` | `revalidatesRedirectTarget`, `stopsRedirectLoops` |
-| Scripts and active content stripped (`script`, `style`, `iframe`, `object`, `embed`, `form`, `on*` handlers, `javascript:` URLs) | `ContentSanitizer` | `ContentSanitizerTest` |
-
-Blocked sources are logged at `WARN` (`Blocked ingestion source ...`) with the reason. A blocked source raises `UrlSafetyException`; the batch caller is expected to catch it per source so one failure does not stop the rest.
-
-Configuration (`edupulse.ingestion.fetch.*`):
-
-| Property / env var | Default | Meaning |
-| :--- | :--- | :--- |
-| `allowed-domains` / `INGESTION_ALLOWED_DOMAINS` | empty (nothing allowed) | Comma-separated domains, subdomains included |
-| `https-only` | `true` | Reject plain HTTP |
-| `timeout` | `10s` | Connect and response timeout |
-| `max-bytes` | `5242880` | Maximum response size |
-| `allowed-content-types` | `text/html,application/pdf,text/plain,text/markdown` | Accepted `Content-Type` values |
-| `max-redirects` | `3` | Redirects followed, each re-validated |
-
-Known limitation: DNS is resolved once for validation and again for the connection (DNS rebinding window); the domain allowlist limits the exposure.
+Not provided: fetching external sources (URL validation, allowlist, SSRF protection, timeouts and size limits for web pages and remote PDFs). That code was removed from this repository; any feature that downloads documents from the internet must add its own controls before use.
 
 ```powershell
 .\mvnw.cmd -pl gateway-ingestion-service test
@@ -263,7 +372,7 @@ $env:EVAL_TOKEN = "<jwt from POST /api/auth/token>"
 
 Exit codes: `0` ok, `1` regression, `2` bad arguments or unreadable input. A pipeline change must pass the run against the committed baseline before merge. Failed retrievals are logged, score 0 and are listed in the report instead of aborting the run.
 
-Current state: retrieval metrics only. Faithfulness is not measured yet (S4 T3), the live mode reads `citations[].source` from `POST /api/rag/query`, and `eval/golden-set.example.json` is invented sample data showing the format; the real golden set (30+ pairs) and the committed baseline report follow once ingestion (S1 T1) provides the sample documents.
+Current state: the harness measures retrieval metrics only (recall@k and MRR, documents compared by source name). The live mode reads `citations[].source` from `POST /api/rag/query`. The real golden set is `eval/golden-set.json` (42 questions over the six PDFs in `sample-docs/`, 10 of them unanswerable; evidence in `eval/GOLDEN-SET.md`); `eval/golden-set.example.json` is invented sample data that only shows the format. The committed baseline report follows once ingestion and retrieval run end to end. See [Story 4](#-story-4-retrieval-quality-grounding-and-evaluation-rag-query-service-audit-analytics-service) for how the golden set was built and its limits.
 
 ### Tests
 ```powershell

@@ -1,4 +1,4 @@
-package com.edupulse.rag.postretrieval;
+package com.edupulse.audit.postretrieval;
 
 /**
  * A stored chunk, as far as stitching needs to know it.
