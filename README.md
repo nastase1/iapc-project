@@ -110,12 +110,13 @@ To balance complexity, the work is split among the 3 team members as follows:
 │       ├── routing/                  #     lb:// routes + tenant propagation from JWT
 │       └── ingestion/                #     Upload & Hierarchical Chunking
 ├── rag-query-service/                # [2] Port 8081 - Advanced RAG & Hybrid Search (pgvector + tsvector)
-│   └── src/main/java/com/edupulse/rag/
-│       ├── rerank/                   #     Story 4 T1: reranker with fallback
-│       ├── postretrieval/            #     Story 4 T2: neighbor stitching + tenant-scoped JDBC lookup
-│       ├── grounding/                #     Story 4 T3: context headers, citations, refusals
-│       └── pipeline/                 #     Story 4: prefilter -> rerank -> stitch -> grounded answer
-├── audit-analytics-service/          # [3] Port 8082 - Gap Analysis Agent & Audit Trail
+├── audit-analytics-service/          # [3] Port 8082 - Gap Analysis Agent, Audit Trail & Story 4 (retrieval quality)
+│   ├── src/main/java/com/edupulse/audit/
+│   │   ├── rerank/                   #     Story 4 T1: reranker with fallback
+│   │   ├── postretrieval/            #     Story 4 T2: neighbor stitching + tenant-scoped JDBC lookup
+│   │   ├── grounding/                #     Story 4 T3: context headers, citations, refusals
+│   │   ├── pipeline/                 #     Story 4: prefilter -> rerank -> stitch -> grounded answer
+│   │   └── eval/                     #     Story 4 T4: evaluation harness (recall@k, MRR)
 │   └── eval/                         #     Story 4 T4: golden set, evidence, baseline reports
 ├── sample-docs/                      # Six public PDFs shared by ingestion tests and the golden set
 └── docker/
@@ -144,9 +145,11 @@ All client calls go through `http://localhost:8080`.
 
 ---
 
-## 🎯 Story 4: Retrieval quality, grounding and evaluation (`rag-query-service`, `audit-analytics-service`)
+## 🎯 Story 4: Retrieval quality, grounding and evaluation (`audit-analytics-service`)
 
 Story 4 makes the answers of the RAG engine trustworthy and measurable: the retrieved context is reranked, completed with its neighboring chunks, restricted to what the documents actually say (with citations), and the whole pipeline is measured against a golden set.
+
+Everything of Story 4 lives in `audit-analytics-service` (package `com.edupulse.audit`, configuration under `audit.*` in its `application.yaml`). It reads neighbor chunks directly from the shared `vector_store` table (same `edupulse_db`) and uses the service's own Spring AI chat model. `rag-query-service` is only the upstream source of retrieved chunks. Unset properties never disable a safeguard: the similarity threshold defaults to 0.35 and the stitch window to 1 in code (`PipelineWiringTest`).
 
 ### Pipeline
 
@@ -154,7 +157,7 @@ Story 4 makes the answers of the RAG engine trustworthy and measurable: the retr
 retrieval (hybrid search, metadata filters)           upstream, not part of Story 4
         │  List<RetrievedChunk>  (chunk + similarity 0..1)
         ▼
- 1. similarity prefilter     drop chunks under rag.grounding.min-similarity; nothing left → refuse, no paid call
+ 1. similarity prefilter     drop chunks under audit.grounding.min-similarity; nothing left → refuse, no paid call
  2. rerank (T1)              top-N 20 → top-k 5, pinned model, fallback to retrieval order
  3. neighbor stitching (T2)  adjacent chunks by chunk_index, tenant-scoped lookup, token budget, overlap removed
  4. grounded answer (T3)     context blocks with headers, "answer only from context", [n] citations or refusal
@@ -164,37 +167,37 @@ retrieval (hybrid search, metadata filters)           upstream, not part of Stor
  Evaluation (T4): golden set + harness (recall@k, MRR) measure steps 1–3 end to end.
 ```
 
-`RagPipeline.answer(question, tenantId, retrieved)` (`com.edupulse.rag.pipeline`) runs steps 1–4. A stitched passage inherits the best similarity of the retrieved chunks it contains.
+`RagPipeline.answer(question, tenantId, retrieved)` (`com.edupulse.audit.pipeline`) runs steps 1–4. A stitched passage inherits the best similarity of the retrieved chunks it contains.
 
 ### Status
 
 | Task | What | Status | Still open |
 | :--- | :--- | :--- | :--- |
-| **T1** | Reranker | Implemented and tested (`com.edupulse.rag.rerank`) | MRR before/after needs the live system and a reranker API key |
-| **T2** | Neighbor stitching | Implemented and tested (`com.edupulse.rag.postretrieval`), JDBC lookup on the real `vector_store` schema | Real-Postgres test is written but only runs with `EDUPULSE_IT_DB` set (not yet run) |
-| **T3** | Citations and grounding | Implemented and tested (`com.edupulse.rag.grounding`), 10 out-of-scope questions refused | Threshold 0.35 is provisional, to be calibrated on the golden set |
+| **T1** | Reranker | Implemented and tested (`com.edupulse.audit.rerank`) | MRR before/after needs the live system and a reranker API key |
+| **T2** | Neighbor stitching | Implemented and tested (`com.edupulse.audit.postretrieval`), JDBC lookup on the real `vector_store` schema | Real-Postgres test is written but only runs with `EDUPULSE_IT_DB` set (not yet run) |
+| **T3** | Citations and grounding | Implemented and tested (`com.edupulse.audit.grounding`), 10 out-of-scope questions refused | Threshold 0.35 is provisional, to be calibrated on the golden set |
 | **T4** | Golden set and evaluation | Harness, six sample documents and a 42-question golden set committed | Baseline report: needs ingestion and retrieval running end to end |
-| Wiring | `ComplianceRagController` → `RagPipeline` | Not done: the controller still returns a stub | Needs retrieval to return `RetrievedChunk`s |
+| Wiring | Retrieved chunks → `RagPipeline` | Not done: no endpoint calls the pipeline yet; `rag-query-service` still returns a stub from `POST /api/rag/query` | Needs real retrieval that returns chunks with similarity, fetched through `RagQueryClient` |
 
-### T1: Reranker (`com.edupulse.rag.rerank`)
+### T1: Reranker (`com.edupulse.audit.rerank`)
 
 `RerankingService.rerank(query, retrieved)` sends the first `top-n` candidates to a reranker through the `RerankScorer` interface and keeps the best `top-k`. `CohereRerankScorer` implements it for a Cohere-compatible `/v2/rerank` endpoint.
 
 * **Fallback:** a timeout, HTTP error, empty response, out-of-range or duplicate index, or a NaN score logs a warning and returns the first `top-k` candidates in the original retrieval order. A reranker outage lowers quality but never fails a query.
 * **Stable ordering:** equal scores keep the retrieval order.
 * **Pinned model:** `rerank-v3.5`, never "latest", so MRR measurements stay comparable. Change it only together with a new baseline.
-* **Off switch:** without `RERANK_API_KEY` (or with `rag.rerank.enabled=false`) the reranker is off and the retrieval order is used. The key is read from the environment and never committed.
+* **Off switch:** without `RERANK_API_KEY` (or with `audit.rerank.enabled=false`) the reranker is off and the retrieval order is used. The key is read from the environment and never committed.
 
 | Property | Default | Meaning |
 | :--- | :--- | :--- |
-| `rag.rerank.enabled` | `true` | Use the reranker |
-| `rag.rerank.url` | `https://api.cohere.com/v2/rerank` | Rerank endpoint |
-| `rag.rerank.model` | `rerank-v3.5` | Pinned model |
-| `rag.rerank.api-key` | env `RERANK_API_KEY` | API key (empty = reranker off) |
-| `rag.rerank.top-n` / `top-k` | `20` / `5` | Candidates sent / kept (`top-k` must be `<= top-n`) |
-| `rag.rerank.timeout` | `3s` | Hard limit for the call |
+| `audit.rerank.enabled` | `true` | Use the reranker |
+| `audit.rerank.url` | `https://api.cohere.com/v2/rerank` | Rerank endpoint |
+| `audit.rerank.model` | `rerank-v3.5` | Pinned model |
+| `audit.rerank.api-key` | env `RERANK_API_KEY` | API key (empty = reranker off) |
+| `audit.rerank.top-n` / `top-k` | `20` / `5` | Candidates sent / kept (`top-k` must be `<= top-n`) |
+| `audit.rerank.timeout` | `3s` | Hard limit for the call |
 
-### T2: Neighbor stitching (`com.edupulse.rag.postretrieval`)
+### T2: Neighbor stitching (`com.edupulse.audit.postretrieval`)
 
 `NeighborStitcher.stitch(hits, window, tokenBudget)` expands each retrieved chunk with its adjacent chunks (by `chunk_index`), merges runs of adjacent chunks into one `Passage` and removes the text overlap between them.
 
@@ -206,15 +209,15 @@ retrieval (hybrid search, metadata filters)           upstream, not part of Stor
 
 | Property | Default | Meaning |
 | :--- | :--- | :--- |
-| `rag.pipeline.stitch-window` | `1` | Neighbors on each side of a retrieved chunk (`0` disables stitching) |
-| `rag.pipeline.token-budget` | `3000` | Maximum tokens of stitched context sent to the model |
-| `rag.pipeline.min-overlap-chars` | `20` | Shortest chunk overlap that is removed |
+| `audit.pipeline.stitch-window` | `1` | Neighbors on each side of a retrieved chunk (`0` disables stitching) |
+| `audit.pipeline.token-budget` | `3000` | Maximum tokens of stitched context sent to the model |
+| `audit.pipeline.min-overlap-chars` | `20` | Shortest chunk overlap that is removed |
 
-### T3: Citations and grounding (`com.edupulse.rag.grounding`)
+### T3: Citations and grounding (`com.edupulse.audit.grounding`)
 
 `GroundedAnswerService.answer(question, scoredPassages)` answers strictly from the retrieved context.
 
-1. **Threshold:** passages under `rag.grounding.min-similarity` are dropped. If none is left, the question is refused **without calling the LLM**.
+1. **Threshold:** passages under `audit.grounding.min-similarity` are dropped. If none is left, the question is refused **without calling the LLM**.
 2. **Context blocks:** every passage is rendered with a header naming its origin, so the model (and a reviewer) can see where each statement comes from:
 
    ```text
@@ -234,12 +237,12 @@ Result (`GroundedAnswer`): only the blocks actually cited become citations.
 }
 ```
 
-A refusal has `"refused": true`, no citations and the message from `rag.grounding.refusal-message` (default: *I cannot answer this from the available compliance documents.*).
+A refusal has `"refused": true`, no citations and the message from `audit.grounding.refusal-message` (default: *I cannot answer this from the available compliance documents.*).
 
 | Property | Default | Meaning |
 | :--- | :--- | :--- |
-| `rag.grounding.min-similarity` | `0.35` | Minimum similarity (0..1, inclusive) for a passage to count as evidence. **Provisional**, calibrate on the golden set |
-| `rag.grounding.refusal-message` | see above | Text returned when the question is refused |
+| `audit.grounding.min-similarity` | `0.35` | Minimum similarity (0..1, inclusive) for a passage to count as evidence. **Provisional**, calibrate on the golden set |
+| `audit.grounding.refusal-message` | see above | Text returned when the question is refused |
 
 Tests: `GroundedAnswerServiceTest` includes 10 out-of-scope questions (geography, poems, recipes, prices, a prompt-injection attempt) that must be refused with zero LLM calls, plus missing and invalid citations and threshold edges. `RagPipelineTest` covers the whole chain.
 
@@ -260,12 +263,11 @@ Known limits:
 ### Tests
 
 ```powershell
-.\mvnw.cmd -pl rag-query-service test            # reranker, stitching, grounding, pipeline
-.\mvnw.cmd -pl audit-analytics-service test      # metrics, harness, golden set file
+.\mvnw.cmd -pl audit-analytics-service test      # reranker, stitching, grounding, pipeline, wiring, harness, golden set file
 
 # optional: lookup against a real Postgres (docker compose -f docker/postgres/pgvector.yml up -d)
 $env:EDUPULSE_IT_DB = "jdbc:postgresql://localhost:5434/edupulse_db"
-.\mvnw.cmd -pl rag-query-service test
+.\mvnw.cmd -pl audit-analytics-service test
 ```
 
 ---
