@@ -49,3 +49,5 @@ rag:
     top-n: 20
     top-k: 5
     timeout: 3s
+  grounding:
+    min-similarity: 0.35   # calibrate on the golden set (S4 T4); below it the question is refused
