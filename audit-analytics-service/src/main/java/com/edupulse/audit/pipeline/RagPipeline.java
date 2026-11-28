@@ -47,11 +47,16 @@ public class RagPipeline {
 
     /** @param retrieved retrieval output, best first */
     public GroundedAnswer answer(String question, String tenantId, List<RetrievedChunk> retrieved) {
+        return run(question, tenantId, retrieved).answer();
+    }
+
+    /** Like {@link #answer} but also returns the passages sent to the model, for the audit trail. */
+    public GroundedAnswerService.Result run(String question, String tenantId, List<RetrievedChunk> retrieved) {
         List<RetrievedChunk> relevant = retrieved.stream().filter(r -> r.similarity() >= minSimilarity).toList();
         if (relevant.isEmpty()) {
             log.info("No retrieved chunk above similarity {} ({} retrieved): refusing early", minSimilarity,
                     retrieved.size());
-            return grounding.answer(question, List.of());
+            return grounding.answerWithContext(question, List.of());
         }
         Map<String, Double> similarity = new HashMap<>();
         for (RetrievedChunk r : relevant) {
@@ -67,7 +72,7 @@ public class RagPipeline {
         List<ScoredPassage> scored = passages.stream()
                 .map(p -> new ScoredPassage(p, bestSimilarity(p, similarity)))
                 .toList();
-        return grounding.answer(question, scored);
+        return grounding.answerWithContext(question, scored);
     }
 
     private static double bestSimilarity(Passage p, Map<String, Double> similarity) {

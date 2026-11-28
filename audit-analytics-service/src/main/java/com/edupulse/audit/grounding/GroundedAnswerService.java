@@ -43,16 +43,32 @@ public class GroundedAnswerService {
         this.props = props;
     }
 
+    /**
+     * The answer together with the passages that were actually sent to the model (empty when the question was
+     * refused before any model call). The context is kept out of {@link GroundedAnswer} so it is never exposed
+     * to API clients, but the audit trail needs it.
+     */
+    public record Result(GroundedAnswer answer, List<Passage> context) {
+    }
+
     public GroundedAnswer answer(String question, List<ScoredPassage> retrieved) {
+        return answerWithContext(question, retrieved).answer();
+    }
+
+    public Result answerWithContext(String question, List<ScoredPassage> retrieved) {
         List<Passage> context = retrieved.stream()
                 .filter(s -> s.similarity() >= props.minSimilarity())
                 .map(ScoredPassage::passage).toList();
         if (context.isEmpty()) {
             log.info("Refused: no passage above similarity {} ({} retrieved)", props.minSimilarity(), retrieved.size());
-            return refusal();
+            return new Result(refusal(), List.of());
         }
         String user = "Context:\n" + ContextFormatter.format(context) + "\n\nQuestion: " + question;
         String raw = generator.generate(SYSTEM_PROMPT, user);
+        return new Result(validate(raw, context), context);
+    }
+
+    private GroundedAnswer validate(String raw, List<Passage> context) {
         if (raw == null || raw.isBlank() || raw.strip().startsWith(NO_ANSWER)) {
             log.info("Refused: model found no answer in the context");
             return refusal();

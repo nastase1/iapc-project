@@ -1,5 +1,6 @@
 package com.edupulse.audit.pipeline;
 
+import com.edupulse.audit.audit.AuditService;
 import com.edupulse.audit.grounding.GroundedAnswerService;
 import com.edupulse.audit.grounding.GroundingProperties;
 import com.edupulse.audit.postretrieval.ChunkNeighborLookupFactory;
@@ -17,5 +18,10 @@ public class PipelineConfig {
                             GroundedAnswerService grounding, PipelineProperties props,
                             GroundingProperties groundingProps) {
         return new RagPipeline(reranker, lookups::forTenant, grounding, props, groundingProps.minSimilarity());
+    }
+
+    @Bean
+    AuditedRagPipeline auditedRagPipeline(RagPipeline pipeline, AuditService auditService) {
+        return new AuditedRagPipeline(pipeline, auditService);
     }
 }

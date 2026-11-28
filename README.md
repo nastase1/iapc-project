@@ -177,6 +177,7 @@ retrieval (hybrid search, metadata filters)           upstream, not part of Stor
 | **T2** | Neighbor stitching | Implemented and tested (`com.edupulse.audit.postretrieval`), JDBC lookup on the real `vector_store` schema | Real-Postgres test is written but only runs with `EDUPULSE_IT_DB` set (not yet run) |
 | **T3** | Citations and grounding | Implemented and tested (`com.edupulse.audit.grounding`), 10 out-of-scope questions refused | Threshold 0.35 is provisional, to be calibrated on the golden set |
 | **T4** | Golden set and evaluation | Harness, six sample documents and a 42-question golden set committed | Baseline report: needs ingestion and retrieval running end to end |
+| Audit | Every pipeline question recorded in the audit trail | Implemented and tested, including against a real Postgres (`AuditedRagPipeline`) | Real latency figures need the live system |
 | Wiring | Retrieved chunks → `RagPipeline` | Not done: no endpoint calls the pipeline yet; `rag-query-service` still returns a stub from `POST /api/rag/query` | Needs real retrieval that returns chunks with similarity, fetched through `RagQueryClient` |
 
 ### T1: Reranker (`com.edupulse.audit.rerank`)
@@ -245,6 +246,21 @@ A refusal has `"refused": true`, no citations and the message from `audit.ground
 | `audit.grounding.refusal-message` | see above | Text returned when the question is refused |
 
 Tests: `GroundedAnswerServiceTest` includes 10 out-of-scope questions (geography, poems, recipes, prices, a prompt-injection attempt) that must be refused with zero LLM calls, plus missing and invalid citations and threshold edges. `RagPipelineTest` covers the whole chain.
+
+### Audit trail of every question (`AuditedRagPipeline`)
+
+`AuditedRagPipeline.answer(question, tenantId, userId, retrieved)` runs `RagPipeline` and writes one event to `audit_event` per question, so the conversation history and the exact context behind every answer can be reviewed (see [Audit trail and latency NFR](#audit-trail-and-latency-nfr)):
+
+| `eventType` | When | `context` field |
+| :--- | :--- | :--- |
+| `RAG_QUERY` | An answer with citations was returned | The context blocks sent to the model, with their `Source / Version / Page` headers |
+| `RAG_REFUSED` | No evidence above the threshold, or the model's answer was ungrounded | What the model saw; empty if no model call was made |
+| `RAG_ERROR` | The pipeline threw (for example the LLM was unavailable) | empty; `answer` holds the exception type, which is then rethrown |
+
+* `latencyMs` is the end-to-end time of the pipeline including answer generation, so it feeds `GET /api/audit/stats/latency` and is a conservative figure for the 2.0 s NFR (the requirement counts only the time until streaming starts).
+* The context is stored in the audit event only; `GroundedAnswer` returned to API clients carries just the cited snippets.
+* An audit write failure is logged at `ERROR` and never fails the query. The tenant comes from the caller (the validated JWT), never from the request body.
+* Tests: `AuditedRagPipelineTest` (5) and `AuditedRagPipelineDatabaseTest`, which runs against a real Postgres when `EDUPULSE_IT_DB` is set.
 
 ### T4: Golden set and evaluation
 
