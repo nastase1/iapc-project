@@ -101,6 +101,18 @@ class RagQueryClientTest {
                         e -> assertThat(e.reason()).isEqualTo(RagRetrievalException.Reason.UNAVAILABLE));
     }
 
+    /** Regression: with two constructors Spring found no default one and the application did not start. */
+    @Test
+    void springCanCreateTheClientAsABean() {
+        new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+                .withBean(RestClient.Builder.class, RestClient::builder, bd -> ((org.springframework.beans.factory.support.AbstractBeanDefinition) bd).addQualifier(
+                        new org.springframework.beans.factory.support.AutowireCandidateQualifier(
+                                org.springframework.cloud.client.loadbalancer.LoadBalanced.class)))
+                .withBean(RagClientProperties.class, () -> new RagClientProperties(null, null, null))
+                .withBean(RagQueryClient.class)
+                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(RagQueryClient.class));
+    }
+
     @Test
     void malformedServiceKeyIsRejectedAtStartupWithoutEchoingIt() {
         assertThatThrownBy(() -> new RagClientProperties(null, "short secret!", null))

@@ -2,6 +2,7 @@ package com.edupulse.audit.client;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
@@ -26,6 +27,7 @@ public class RagQueryClient {
     private final RestClient restClient;
     private final RagClientProperties properties;
 
+    @Autowired
     public RagQueryClient(@LoadBalanced RestClient.Builder loadBalancedRestClientBuilder,
                           RagClientProperties properties) {
         this(loadBalancedRestClientBuilder

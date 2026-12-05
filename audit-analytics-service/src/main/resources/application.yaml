@@ -7,9 +7,9 @@ spring:
   application:
     name: audit-analytics-service
   datasource:
-    url: jdbc:postgresql://localhost:5434/edupulse_db
-    username: postgres
-    password: postgres
+    url: ${DB_URL:jdbc:postgresql://localhost:5434/edupulse_db}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}   # dev default only; set DB_PASSWORD outside development
     driver-class-name: org.postgresql.Driver
   sql:
     init:
@@ -61,7 +61,7 @@ audit:
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8080/eureka/
+      defaultZone: ${EUREKA_URL:http://localhost:8080/eureka/}
   instance:
     prefer-ip-address: true
 

@@ -482,12 +482,25 @@ The service validates the gateway's JWT itself (HS256, same `JWT_SECRET` and iss
 | `JWT_SECRET` | dev-only value | HMAC secret (>= 32 bytes). **Must be identical to the gateway's.** Set a real one outside development. |
 | `JWT_ISSUER` | `edupulse-gateway` | Expected token issuer |
 | `OPENAI_API_KEY` | `demo-key` | Without a real key every chunk ends up `NOT_ASSESSED` |
+| `EUREKA_URL` | `http://localhost:8080/eureka/` | Eureka server; in Docker use the Eureka container's address |
+| `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | local pgvector (`localhost:5434`) / `postgres` / `postgres` | The database lives outside the service; the defaults are for development only |
 | `RAG_AUDIT_SERVICE_KEY` | none | Key for rag-query-service's internal retrieve endpoint (43 to 128 URL-safe characters, same value on both sides). Without it `/api/answers` returns 503 and gap analysis marks every requirement `NOT_ASSESSED` |
 | `audit.rag.base-url` / `audit.rag.timeout` | `http://rag-query-service` / `20s` | Eureka URL and timeout of calls to rag-query-service |
 | `GAP_CHUNK_SIZE` | `1500` | Max characters per regulation chunk |
 | `GAP_MAX_CHUNKS` | `100` | Cost cap: chunks analysed per run |
 | `GAP_MAX_INPUT_CHARS` | `500000` | Max accepted regulation size |
 | `GAP_CONCURRENCY` / `GAP_QUEUE_CAPACITY` | `4` / `20` | Parallel analyses / waiting analyses |
+
+**Docker:** `audit-analytics-service/Dockerfile` builds the service on its own (build context = repository root, version `1.0.0`). Start Eureka first, then the container, passing the configuration above as environment variables; the image contains no secrets.
+
+```powershell
+docker build -f audit-analytics-service/Dockerfile -t edupulse/audit-analytics-service:1.0.0 .
+docker run --rm -p 8082:8082 -e EUREKA_URL=http://host.docker.internal:8080/eureka/ `
+  -e DB_URL=jdbc:postgresql://host.docker.internal:5434/edupulse_db -e JWT_SECRET=<same as gateway> `
+  -e OPENAI_API_KEY=<key> -e RAG_AUDIT_SERVICE_KEY=<key> edupulse/audit-analytics-service:1.0.0
+```
+
+The shared `docker-compose.yml` (Eureka, the four services, external database) is a team task and is not part of this service.
 
 Tables (`audit_event`, `gap_report`, `gap_finding`) are created on startup from `schema.sql`. After starting the services, wait about 40 seconds for the instance to appear in Eureka before calling it through the gateway (otherwise: 503/500 `Unable to find instance`).
 
