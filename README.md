@@ -435,6 +435,54 @@ The evaluation asks “Who may access student records?” The fixture defines `a
 
 These scores describe the controlled fixture alone. Three or four alternatives add three or four retrieval calls. The current flow runs those calls sequentially, so their latencies add. A future LLM adapter can use one generation request per input, with provider latency and token charges. A future vector retriever may also incur an embedding call per search. The tests use local fixtures and require no API key.
 
+## Docker for `rag-query-service`
+
+From the repository root, build and run the Java 21 image. The build uses the root parent POM and packages the RAG module. The container runs as a non-root user and publishes port 8081 on localhost in these examples.
+
+```powershell
+docker build -f rag-query-service/Dockerfile -t edupulse/rag-query-service:local .
+docker run -d --name edupulse-rag -p 127.0.0.1:8081:8081 edupulse/rag-query-service:local
+docker logs -f edupulse-rag
+docker stop edupulse-rag
+docker rm edupulse-rag
+```
+
+Alternatively, launch just the RAG service with Compose. Use one of the two launch methods at a time.
+
+```powershell
+docker compose -f rag-query-service/compose.yaml up --build -d
+docker compose -f rag-query-service/compose.yaml logs -f rag-query-service
+docker compose -f rag-query-service/compose.yaml stop
+docker compose -f rag-query-service/compose.yaml down
+```
+
+The image loads the repository's acronym dictionary from `/app/config/acronyms.txt`. Rebuild after editing the source dictionary, or mount a readable UTF-8 file and set `RAG_ACRONYMS_PATH` to its absolute container path.
+
+If the host cannot bind port 8081, set `$env:RAG_HOST_PORT = '18081'` before running Compose, or use `-p 127.0.0.1:18081:8081` with `docker run`. Then use port 18081 in the smoke request. The application still listens on port 8081 inside the container.
+
+The default container settings disable Eureka registration, AI models, and database auto-configuration so the Story 3 demo can run by itself. To override them, use the optional, Git-ignored `rag-query-service/.env.docker` with Compose, or pass the same file to `docker run --env-file rag-query-service/.env.docker`. Set only the values relevant to the services you want to enable.
+
+| Variable | Connected configuration |
+| --- | --- |
+| `SPRING_AUTOCONFIGURE_EXCLUDE` | To enable JDBC only, set to `org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration`. To enable both JDBC and the pgvector bean, set to an empty value and configure the embedding model below. |
+| `SPRING_DATASOURCE_URL` | JDBC URL reachable from the container, for example `jdbc:postgresql://host.docker.internal:5434/edupulse_db` for the shared database published on Docker Desktop. |
+| `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | Supply your external database credentials. |
+| `EUREKA_CLIENT_ENABLED`, `SPRING_APPLICATION_JSON` | Set the first to `true` and the second to `{"eureka":{"client":{"service-url":{"defaultZone":"http://host.docker.internal:8080/eureka/"}}}}` for a registry on the Docker Desktop host. Use a registry address reachable from the container. |
+| `SPRING_AI_MODEL_CHAT`, `SPRING_AI_MODEL_EMBEDDING`, `OPENAI_API_KEY` | Set the relevant model selectors to `openai` and inject your API key at runtime. |
+
+Enabling the pgvector bean requires an initialized external schema. The endpoint still uses demo answer and citation data. Live retrieval and LLM query expansion require their respective adapters to be wired into the application.
+
+With the container running, check the endpoint and dictionary with this PowerShell request.
+
+```powershell
+$response = Invoke-RestMethod -Method Post http://localhost:8081/api/rag/query `
+    -ContentType 'application/json' `
+    -Body '{"query":"Please, explain GDPR???","filters":{"page":4}}'
+$response | ConvertTo-Json -Depth 5
+```
+
+Expect HTTP 200 with `query`, `expandedQuery`, `appliedFilters`, `tenantId`, `answer`, `citations`, and `searchQueries`. The expanded query and first search query should both be `explain GDPR (General Data Protection Regulation)`. The applied page filter should be `4`.
+
 ## 🚀 Getting Started
 
 ### 1. Start the Database (PostgreSQL + pgvector)
