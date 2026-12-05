@@ -92,6 +92,7 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
+                <version>3.1.1</version>
                 <configuration>
                     <mainClass>com.edupulse.audit.eval.EvalMain</mainClass>
                     <commandlineArgs>${eval.args}</commandlineArgs>
