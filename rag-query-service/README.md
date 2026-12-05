@@ -59,6 +59,61 @@ The response fields are `query`, `expandedQuery`, `searchQueries`, `tenantId`, `
 
 The connected tests use signed tokens at the RAG controller. Live forwarding of the bearer token through the gateway remains unverified. The Audit gap-analysis client currently sends a tenant header alone and needs authenticated delegation before it can call connected RAG.
 
+## Internal candidate retrieval for Audit
+
+On RAG, set `SPRING_PROFILES_ACTIVE=connected`, `RAG_INTERNAL_RETRIEVAL_ENABLED=true`, and `RAG_AUDIT_SERVICE_KEY` in addition to the connected database, OpenAI, and JWT settings above. Generate a separate service key from at least 32 cryptographically random bytes, encoded as unpadded Base64URL. RAG accepts 43–128 URL-safe characters. Inject the same key into Audit through its secrets configuration. An enabled endpoint with a missing or malformed key fails startup. Demo mode and connected mode with the feature disabled leave the route unregistered.
+
+Audit calls RAG directly over a private, TLS-protected service connection. Use the existing Eureka service ID `rag-query-service` with the load-balanced client. The path is outside the gateway's public `/api/rag/**` route. Keep it off public routing and exclude credentials and response bodies from client and proxy logs.
+
+```http
+POST /internal/rag/retrieve
+Authorization: Bearer <original verified user JWT>
+X-Audit-Service-Key: <Audit service key>
+Content-Type: application/json
+
+{"query":"What are the retention rules?","filters":{"source":"policy.pdf","is_latest":true}}
+```
+
+`query` is a string that must remain non-blank after normalization. `filters` is optional and accepts the same typed flat, AND, or OR filters as the public route. The service key authorizes Audit to use the route. The user token determines tenant, org unit, and permitted access. RAG applies those restrictions before ranking and ignores caller-supplied identity headers.
+
+HTTP 200 returns the following shape. An empty successful search returns `{"candidates":[],"partial":false}`. If some searches fail, `partial` is true and the candidates contain only successfully retrieved evidence.
+
+```json
+{
+  "candidates": [
+    {
+      "docId": "policy",
+      "version": "1.0",
+      "chunkIndex": 0,
+      "source": "policy.pdf",
+      "page": null,
+      "text": "Retrieved document passage",
+      "cosineSimilarity": 0.83
+    }
+  ],
+  "partial": false
+}
+```
+
+Candidates are deduplicated and ordered by the existing RRF, with document ID, version, and chunk index as tie-breakers. `cosineSimilarity` is the raw cosine score for the first successful search that supplied the chunk. It can be negative and may come from an expanded alternative. The response sets `Cache-Control: no-store`. The public response retains its seven existing fields.
+
+| HTTP status | Meaning |
+| --- | --- |
+| 400 | `invalid_query` or `invalid_filters` for invalid input |
+| 401 | `invalid_service_key` for missing, invalid, or repeated keys, or `invalid_token` for invalid bearer credentials |
+| 403 | `insufficient_scope` for a valid user token without the required claims or role |
+| 404 | Route disabled or demo profile active |
+| 503 | `retrieval_unavailable` when all searches fail or required candidate evidence is malformed |
+
+Controller error responses contain `error` and `message`. Handle `503` and partial results separately from an empty successful retrieval.
+
+### Audit consumer changes
+
+1. Add a typed `retrieve` method to Audit's `RagQueryClient` using the existing load-balanced client. Send both headers and deserialize the candidate envelope. Replace the gap-analysis retrieval call that currently consumes public `answer` and `citations` if it is intended to use this evidence.
+2. Obtain the raw token from the authenticated principal in `GapAnalysisController` and pass it explicitly through `GapAnalysisService.submit` to the asynchronous worker. Preserve its expiration and handle `401` if it expires before retrieval. Keep credentials out of persisted job state and logs. A tenant header alone will not authorize a request.
+3. Map each candidate to Audit's `Chunk(docId, version, chunkIndex, source, page, text)` and then to its `RetrievedChunk`, preserving list order. Audit expects a similarity in `[0,1]`. Clamp negative cosine to zero as an interim mapping and verify the grounding threshold on fixtures before relying on it. Pass identity from the authenticated principal if calling `AuditedRagPipeline.answer`.
+4. Set `audit.pipeline.stitch-window=0` until Audit's neighbor lookup enforces the same tenant, org-unit, access-level, and applicable metadata restrictions. The current neighbor lookup does not enforce that complete scope.
+
 ## Safe metadata filters (Story 3 Task 1)
 
 The public whitelist is `doc_id`, `source`, `version`, `page`, `is_latest`, and `valid_from`. Fields use equality. Document ID, source, and version are non-blank strings of at most 256 UTF-16 code units. Page is a positive JSON integer, `is_latest` is a JSON boolean, and `valid_from` is an ISO-8601 timestamp with an offset, compared by instant.

@@ -1,6 +1,7 @@
 package com.edupulse.rag.retrieval;
 
 import com.edupulse.rag.controller.ComplianceRagController;
+import com.edupulse.rag.controller.InternalRetrievalController;
 import com.edupulse.rag.preretrieval.MultiQueryExpander;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +20,7 @@ class DemoRetrievalConfigurationTest {
     @Test
     void startsTheDemoWithoutDatabaseOrConnectedRetriever() {
         assertThat(context.getBeansOfType(ComplianceRagController.class)).hasSize(1);
+        assertThat(context.getBeansOfType(InternalRetrievalController.class)).isEmpty();
         assertThat(context.getBeansOfType(DataSource.class)).isEmpty();
         assertThat(context.getBeansOfType(RankedChunkRetriever.class)).isEmpty();
         assertThat(context.getBeansOfType(MultiQueryExpander.AlternativesProvider.class)).isEmpty();
