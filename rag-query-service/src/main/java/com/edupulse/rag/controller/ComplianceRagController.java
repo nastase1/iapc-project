@@ -1,6 +1,7 @@
 package com.edupulse.rag.controller;
 
 import com.edupulse.rag.preretrieval.AcronymExpander;
+import com.edupulse.rag.preretrieval.MultiQueryExpander;
 import com.edupulse.rag.preretrieval.QueryNormalizer;
 import com.edupulse.rag.preretrieval.SafeMetadataFilter;
 import org.slf4j.Logger;
@@ -23,12 +24,14 @@ public class ComplianceRagController {
     private final QueryNormalizer queryNormalizer;
     private final AcronymExpander acronymExpander;
     private final SafeMetadataFilter safeMetadataFilter;
+    private final MultiQueryExpander multiQueryExpander;
 
     public ComplianceRagController(QueryNormalizer queryNormalizer, AcronymExpander acronymExpander,
-                                   SafeMetadataFilter safeMetadataFilter) {
+                                   SafeMetadataFilter safeMetadataFilter, MultiQueryExpander multiQueryExpander) {
         this.queryNormalizer = queryNormalizer;
         this.acronymExpander = acronymExpander;
         this.safeMetadataFilter = safeMetadataFilter;
+        this.multiQueryExpander = multiQueryExpander;
     }
 
     @PostMapping("/query")
@@ -59,7 +62,6 @@ public class ComplianceRagController {
         String question = queryNormalizer.normalize(originalQuery);
         String expandedQuestion = acronymExpander.expand(question);
 
-        // TODO (Membru 2): Pre-Retrieval -> MultiQueryExpander (3-4 formulari)
         // TODO (Membru 2): Retrieval -> Hybrid Search (pgvector HNSW + tsvector)
         // TODO (Membru 2): Post-Retrieval -> Reranking (Cohere / Cross-Encoder) & Compression
         // TODO (Membru 2): Citare surse stricte (document, pagina, paragraf)
@@ -67,6 +69,7 @@ public class ComplianceRagController {
         return ResponseEntity.ok(Map.of(
                 "query", question,
                 "expandedQuery", expandedQuestion,
+                "searchQueries", multiQueryExpander.expand(expandedQuestion),
                 "tenantId", tenantId,
                 "appliedFilters", filters.publicFilters(),
                 "answer", "Sample compliance response with citation.",

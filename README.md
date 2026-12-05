@@ -374,6 +374,67 @@ Current state: retrieval metrics only. Faithfulness is not measured yet (S4 T3),
 
 ---
 
+## Multi-query expansion and reciprocal rank fusion (S3 T4, `rag-query-service`)
+
+After normalization and acronym expansion, `MultiQueryExpander` preserves the expanded question at index 0. An optional provider supplies three or four rephrasings in the question's language, including Romanian and English, while preserving intent and constraints. The expander drops blanks and ignores case and repeated whitespace when checking for duplicates. A missing provider, provider error, or fewer than three usable alternatives yields just the expanded question. An empty question yields an empty list.
+
+`MultiQueryRetrieval` submits each search query to a `RankedChunkRetriever`, passing the validated public filters and a separate trusted security context to every call. It fuses successful lists when a call fails. Reciprocal rank fusion sums `1 / (k + rank)` over the lists containing each chunk, with 1-based ranks and a default `k` of 60. Each chunk contributes at most once per list, at its first position. The result sorts by descending score and breaks ties by document ID, version, then chunk index. The same three fields identify a chunk across lists.
+
+### Configuration
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `rag.retrieval.rrf.k` | `60` | Non-negative RRF rank constant. |
+| `MultiQueryExpander.AlternativesProvider` Spring bean | Absent | Register one adapter to enable alternate phrasing. Its `generate` method receives the expanded question and returns individual alternatives. A future adapter can use Spring AI `ChatClient` or another LLM. |
+| `logging.level.com.edupulse.rag` | Inherited | Set to `DEBUG` to see expansion time and query count, plus fusion time and retrieval call counts when the retrieval flow runs. Timings use nanoseconds. |
+
+The endpoint currently exposes the expansion step and serves the existing demo answer and citations. The full retrieval flow runs in tests against synthetic ranked lists. A production adapter must derive tenant and access permissions from verified identity and enforce them alongside the validated filters before ranking. It then needs to connect those rankings to pgvector and wire the retrieval flow into the endpoint. The current `X-Tenant-Id` response value is a demo field.
+
+### Postman examples
+
+Send a `POST` to `http://localhost:8081/api/rag/query` with `Content-Type: application/json` and this raw JSON body.
+
+```json
+{
+  "query": "Please, explain GDPR???",
+  "filters": {"source": "regulation.pdf", "page": 4}
+}
+```
+
+With the default configuration, the endpoint returns HTTP 200 and these fields.
+
+```json
+{
+  "query": "explain GDPR",
+  "expandedQuery": "explain GDPR (General Data Protection Regulation)",
+  "appliedFilters": {"source": "regulation.pdf", "page": 4},
+  "tenantId": "default-org",
+  "answer": "Sample compliance response with citation.",
+  "citations": [
+    {"source": "FERPA_Policy.pdf", "page": 4, "snippet": "Student record data privacy..."}
+  ],
+  "searchQueries": ["explain GDPR (General Data Protection Regulation)"]
+}
+```
+
+Sending `{"query":"GDPR","filters":{"page":"4"}}` returns HTTP 400 with `error: invalid_filters` and a `message`. The filter requires an integer page.
+
+### Tests and mock evaluation
+
+```powershell
+.\mvnw.cmd -pl rag-query-service test
+.\mvnw.cmd -pl rag-query-service "-Dtest=MultiQueryRetrievalTest" test
+```
+
+The evaluation asks “Who may access student records?” The fixture defines `access-policy` and `access-exceptions` as relevant and `archive-policy` as irrelevant. Recall@2 divides the number of relevant IDs in the first two hits by the two relevant IDs.
+
+| Approach | Ranked top two | Calls | Recall@2 |
+| --- | --- | ---: | ---: |
+| Original question | `access-policy`, `archive-policy` | 1 | 0.50 |
+| Original plus three rephrasings, fused with RRF | `access-policy`, `access-exceptions` | 4 | 1.00 |
+
+These scores describe the controlled fixture alone. Three or four alternatives add three or four retrieval calls. The current flow runs those calls sequentially, so their latencies add. A future LLM adapter can use one generation request per input, with provider latency and token charges. A future vector retriever may also incur an embedding call per search. The tests use local fixtures and require no API key.
+
 ## 🚀 Getting Started
 
 ### 1. Start the Database (PostgreSQL + pgvector)
