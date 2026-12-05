@@ -1,0 +1,11 @@
+$kind: collection
+name: EduPulse AI - Story 3 Task 1
+description: Validate safe AND and OR metadata filters on POST /api/rag/query.
+variables:
+  base_url: 'http://localhost:8081'
+  jwt: ''
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{jwt}}'

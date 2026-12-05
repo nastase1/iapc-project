@@ -90,6 +90,17 @@ class ConnectedRagQueryIT {
                         .andExpect(jsonPath("$.citations").isEmpty())
                         .andExpect(content().string(not(containsString("best allowed"))));
                 mvc.perform(post("/api/rag/query")
+                                .header("Authorization", bearer("school-a", "compliance"))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {"query":"fixture query","filters":{"or":[{"source":"no-match.pdf"},
+                                         {"doc_id":"policy","source":"fixture.pdf","page":4}]}}
+                                        """))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.appliedFilters.or[1].page").value(4))
+                        .andExpect(jsonPath("$.answer").value(containsString("retrieval completed")))
+                        .andExpect(jsonPath("$.citations").isEmpty());
+                mvc.perform(post("/api/rag/query")
                                 .header("Authorization", bearer("unknown", "compliance"))
                                 .header("X-Tenant-Id", "school-a")
                                 .contentType(MediaType.APPLICATION_JSON)

@@ -61,7 +61,7 @@ class ComplianceRagControllerTest {
             attempted.add(query);
             assertThat(security.tenantId()).isEqualTo("school-a");
             assertThat(security.accessLevels()).isEqualTo(Set.of("PUBLIC"));
-            assertThat(filters.page()).isEqualTo(4);
+            assertThat(filters.publicFilters().get("page")).isEqualTo(4);
             return List.of(FIXTURE_CHUNK);
         });
         connected.perform(post("/api/rag/query")
@@ -273,8 +273,11 @@ class ComplianceRagControllerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"null", "[]", "true", "\"source\"", "{\"source\":null}",
-            "{\"page\":\"4\"}", "{\"tenant_id\":\"other-school\"}", "{\"access_level\":\"admin\"}"})
+    @ValueSource(strings = {"[]", "true", "\"source\"", "{\"source\":null}",
+            "{\"page\":\"4\"}", "{\"tenant_id\":\"other-school\"}", "{\"access_level\":\"admin\"}",
+            "{\"or\":[{\"page\":4},{\"tenant_id\":\"other-school\"}]}",
+            "{\"and\":[{\"page\":4},{}]}", "{\"or\":[],\"source\":\"fixture.pdf\"}",
+            "{\"xor\":[{\"page\":4},{\"page\":5}]}"})
     void rejectsInvalidFiltersWithoutReturningTheDemoAnswer(String filters) throws Exception {
         mvc.perform(post("/api/rag/query")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -285,5 +288,34 @@ class ComplianceRagControllerTest {
                 .andExpect(jsonPath("$.answer").doesNotExist())
                 .andExpect(jsonPath("$.searchQueries").doesNotExist())
                 .andExpect(jsonPath("$.citations").doesNotExist());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"and", "or"})
+    void acceptsAndEchoesExplicitGroups(String operator) throws Exception {
+        mvc.perform(post("/api/rag/query").contentType(MediaType.APPLICATION_JSON).content("""
+                {"query":"GDPR","filters":{"%s":[{"source":"policy.pdf","is_latest":false},{"page":4}]}}
+                """.formatted(operator)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.appliedFilters." + operator + "[0].source").value("policy.pdf"))
+                .andExpect(jsonPath("$.appliedFilters." + operator + "[0].is_latest").value(false))
+                .andExpect(jsonPath("$.appliedFilters." + operator + "[1].page").value(4));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"query\":\"GDPR\"}", "{\"query\":\"GDPR\",\"filters\":null}",
+            "{\"query\":\"GDPR\",\"filters\":{}}"})
+    void connectedModeSearchesWithNoPublicFilters(String request) throws Exception {
+        List<String> queries = new ArrayList<>();
+        connectedMvc((query, filters, security) -> {
+            queries.add(query);
+            assertThat(filters.publicFilters()).isEmpty();
+            assertThat(security.tenantId()).isEqualTo("school-a");
+            return List.of();
+        }).perform(post("/api/rag/query").header("Authorization", "Bearer " + token("school-a", OFFICER))
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.appliedFilters").isEmpty());
+        assertThat(queries).hasSize(4);
     }
 }

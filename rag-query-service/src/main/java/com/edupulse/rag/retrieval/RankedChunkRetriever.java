@@ -12,7 +12,7 @@ public interface RankedChunkRetriever {
      * Return chunks in relevance order. Enforce trusted access restrictions and validated
      * public filters before ranking. Signal a failed search with a runtime exception.
      */
-    List<RetrievedChunk> retrieve(String query, SafeMetadataFilter.Conjunction filters, SecurityContext security);
+    List<RetrievedChunk> retrieve(String query, SafeMetadataFilter.Filter filters, SecurityContext security);
 
     final class SecurityContext {
         private final String tenantId;

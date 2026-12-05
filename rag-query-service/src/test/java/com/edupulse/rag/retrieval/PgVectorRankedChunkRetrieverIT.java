@@ -8,6 +8,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.OffsetDateTime;
 
@@ -50,6 +51,41 @@ class PgVectorRankedChunkRetrieverIT {
                     .extracting(RetrievedChunk::chunkIndex).containsExactly(10);
             var unknownTenant = RetrievalTestIdentity.verify("unknown", "compliance");
             assertThat(retriever.retrieve("fixture query", filters, unknownTenant)).isEmpty();
+        });
+    }
+
+    @Test
+    void andOrGroupsKeepTenantOrgAndAccessPredicatesOutsideTheDisjunction() {
+        var source = new DriverManagerDataSource(System.getenv("RAG_PGVECTOR_IT_URL"),
+                System.getenv("RAG_PGVECTOR_IT_USER"), System.getenv("RAG_PGVECTOR_IT_PASSWORD"));
+        var model = mock(EmbeddingModel.class);
+        float[] embedding = new float[1536];
+        embedding[0] = 1;
+        when(model.embed("fixture query")).thenReturn(embedding);
+        var retriever = new PgVectorRankedChunkRetriever(new NamedParameterJdbcTemplate(source), model, 100);
+        var security = RetrievalTestIdentity.verify("school-a", "compliance");
+        var validator = new SafeMetadataFilter();
+        var json = new ObjectMapper();
+        var or = validator.validate(json.readTree("""
+                {"or":[{"doc_id":"policy","source":"other.pdf"},
+                       {"doc_id":"policy","version":"1.0","source":"fixture.pdf","page":4,"is_latest":true,
+                        "valid_from":"2025-02-02T03:04:05+02:00"}]}
+                """));
+        var and = validator.validate(json.readTree("""
+                {"and":[{"doc_id":"policy","version":"1.0","source":"fixture.pdf"},
+                        {"page":4,"is_latest":true,"valid_from":"2025-02-02T03:04:05+02:00"}]}
+                """));
+        var manager = new DataSourceTransactionManager(source);
+        manager.setEnforceReadOnly(true);
+        var transaction = new TransactionTemplate(manager);
+        transaction.setReadOnly(true);
+        transaction.executeWithoutResult(ignored -> {
+            assertThat(retriever.retrieve("fixture query", or, security))
+                    .extracting(RetrievedChunk::chunkIndex).containsExactlyInAnyOrder(0, 1, 2, 17);
+            assertThat(retriever.retrieve("fixture query", and, security))
+                    .extracting(RetrievedChunk::chunkIndex).containsExactly(0, 1, 2);
+            assertThat(retriever.retrieve("fixture query", or, RetrievalTestIdentity.verify("unknown", "compliance")))
+                    .isEmpty();
         });
     }
 }

@@ -68,7 +68,7 @@ public class ComplianceRagController {
             }
         }
 
-        SafeMetadataFilter.Conjunction filters;
+        SafeMetadataFilter.Filter filters;
         try {
             filters = safeMetadataFilter.validate(request.get("filters"));
         } catch (IllegalArgumentException ex) {
@@ -122,7 +122,7 @@ public class ComplianceRagController {
     }
 
     private static Map<String, Object> response(String question, String expandedQuestion, List<String> searchQueries,
-                                                String tenantId, SafeMetadataFilter.Conjunction filters,
+                                                String tenantId, SafeMetadataFilter.Filter filters,
                                                 String answer, List<Map<String, Object>> citations) {
         return Map.of(
                 "query", question,

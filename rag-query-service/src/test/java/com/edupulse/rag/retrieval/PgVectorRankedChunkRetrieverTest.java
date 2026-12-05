@@ -9,6 +9,7 @@ import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcOperations;
 import org.springframework.jdbc.core.namedparam.SqlParameterSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.sql.ResultSet;
 import java.time.OffsetDateTime;
@@ -28,7 +29,7 @@ class PgVectorRankedChunkRetrieverTest {
     private final NamedParameterJdbcOperations jdbc = mock(NamedParameterJdbcOperations.class);
     private final EmbeddingModel embeddings = mock(EmbeddingModel.class);
     private final PgVectorRankedChunkRetriever retriever = new PgVectorRankedChunkRetriever(jdbc, embeddings, 2);
-    private final SafeMetadataFilter.Conjunction noFilters = new SafeMetadataFilter().validate(null);
+    private final SafeMetadataFilter.Filter noFilters = new SafeMetadataFilter().validate(null);
     private final RankedChunkRetriever.SecurityContext security =
             RetrievalTestIdentity.verify("school-a", "compliance");
 
@@ -72,6 +73,28 @@ class PgVectorRankedChunkRetrieverTest {
                         new RetrievedChunk.Evidence("policy.pdf", 4, "chunk 0", 0.875)),
                 new RetrievedChunk("policy-1", "1.0", 1,
                         new RetrievedChunk.Evidence("policy.pdf", null, "chunk 1", 0.625)));
+    }
+
+    @Test
+    void bindsRepeatedFieldsSeparatelyInsideTheMandatoryScope() {
+        var filters = new SafeMetadataFilter().validate(new ObjectMapper().readTree("""
+                {"or":[{"source":"literal' OR 1=1 --","page":4},{"source":"fixture.pdf","page":5}]}
+                """));
+        doAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            SqlParameterSource bindings = invocation.getArgument(1);
+            assertThat(sql).contains("metadata->>'tenant_id' = :tenantId",
+                    "metadata->>'org_unit' = :orgUnit", "metadata->>'access_level' IN (:accessLevels)",
+                    "AND ((metadata::jsonb->'source' = to_jsonb(CAST(:source_0 AS text))",
+                    "= :page_0) OR (metadata::jsonb->'source' = to_jsonb(CAST(:source_1 AS text))",
+                    "= :page_1))", "LIMIT :topK").doesNotContain("literal' OR 1=1 --");
+            assertThat(bindings.getValue("source_0")).isEqualTo("literal' OR 1=1 --");
+            assertThat(bindings.getValue("source_1")).isEqualTo("fixture.pdf");
+            assertThat(bindings.getValue("page_0")).isEqualTo(4);
+            assertThat(bindings.getValue("page_1")).isEqualTo(5);
+            return List.of();
+        }).when(jdbc).query(anyString(), any(SqlParameterSource.class), any(RowMapper.class));
+        assertThat(retriever.retrieve("query", filters, security)).isEmpty();
     }
 
     @Test

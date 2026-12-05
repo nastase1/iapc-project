@@ -59,6 +59,41 @@ The response fields are `query`, `expandedQuery`, `searchQueries`, `tenantId`, `
 
 The connected tests use signed tokens at the RAG controller. Live forwarding of the bearer token through the gateway remains unverified. The Audit gap-analysis client currently sends a tenant header alone and needs authenticated delegation before it can call connected RAG.
 
+## Safe metadata filters (Story 3 Task 1)
+
+The public whitelist is `doc_id`, `source`, `version`, `page`, `is_latest`, and `valid_from`. Fields use equality. Document ID, source, and version are non-blank strings of at most 256 UTF-16 code units. Page is a positive JSON integer, `is_latest` is a JSON boolean, and `valid_from` is an ISO-8601 timestamp with an offset, compared by instant.
+
+Existing flat filters still combine their fields with AND.
+
+```json
+{"query":"explain GDPR","filters":{"source":"policy.pdf","page":4}}
+```
+
+An explicit group has exactly one top-level key, `and` or `or`, and two to eight non-empty flat clauses. Each clause combines its fields with AND. The group operator combines the clauses.
+
+```json
+{"query":"explain GDPR","filters":{"and":[{"source":"policy.pdf"},{"page":4,"is_latest":true}]}}
+```
+
+```json
+{"query":"explain GDPR","filters":{"or":[{"source":"policy.pdf","page":4},{"source":"guidance.pdf"}]}}
+```
+
+The OR example matches page 4 of `policy.pdf` or any page of `guidance.pdf`. Connected mode applies the entire group inside the verified tenant, org-unit, and access scope before ranking. PostgreSQL values are bound as parameters. Omitted filters, `null`, and `{}` all run the standard query flow without public filters. Successful responses echo the validated structure in `appliedFilters`.
+
+Unknown operators or fields, nested groups, mixed group and flat keys, empty clauses, null field values, and wrong types return HTTP 400 with `error: invalid_filters`. Tenant, org-unit, and access-level fields are outside the public whitelist.
+
+### Postman examples
+
+The collection at [postman/Story 3 Task 1](<postman/Story 3 Task 1>) contains status and response assertions. From the repository root, against a running demo service:
+
+```powershell
+postman collection lint "rag-query-service/postman/Story 3 Task 1"
+postman collection run "rag-query-service/postman/Story 3 Task 1" --no-report-events
+```
+
+The default `base_url` is `http://localhost:8081`. Override it with `--env-var "base_url=http://localhost:8080"` when using a gateway. For connected mode or the gateway, supply a valid bearer JWT as the Postman `jwt` environment variable. The collection stores no token.
+
 ## Verification
 
 ```powershell
