@@ -34,6 +34,8 @@ public class IngestionController {
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "docId", required = false) String docId,
             @RequestParam(value = "version", defaultValue = "1.0") String version,
+            @RequestParam(value = "validFrom", required = false) String validFrom,
+            @RequestParam(value = "isLatest", defaultValue = "true") boolean isLatest,
             @RequestParam(value = "accessLevel", defaultValue = "PUBLIC") String accessLevel,
             @AuthenticationPrincipal Jwt jwt) throws IOException {
 
@@ -49,7 +51,7 @@ public class IngestionController {
         String contentType = file.getContentType();
 
         if (ingestionService.shouldProcessAsync(bytes.length)) {
-            ingestionService.ingestAsync(filename, bytes, contentType, docId, version, tenantId, orgUnit, accessLevel);
+            ingestionService.ingestAsync(filename, bytes, contentType, docId, version, validFrom, isLatest, tenantId, orgUnit, accessLevel);
             return ResponseEntity.accepted().body(Map.of(
                     "status", "ACCEPTED",
                     "fileName", filename,
@@ -61,7 +63,7 @@ public class IngestionController {
         }
 
         IngestionResult result = ingestionService.ingest(
-                filename, bytes, contentType, docId, version, tenantId, orgUnit, accessLevel
+                filename, bytes, contentType, docId, version, validFrom, isLatest, tenantId, orgUnit, accessLevel
         );
 
         if ("FAILED".equals(result.status())) {

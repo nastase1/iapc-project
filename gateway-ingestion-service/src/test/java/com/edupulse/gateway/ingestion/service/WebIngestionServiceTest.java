@@ -45,19 +45,21 @@ class WebIngestionServiceTest {
         when(safeFetcher.fetch(pdfUrl)).thenReturn(new SafeFetcher.FetchedContent(pdfBytes, "application/pdf", URI.create(pdfUrl)));
         when(safeFetcher.fetch(markdownUrl)).thenReturn(new SafeFetcher.FetchedContent(mdBytes, "text/markdown", URI.create(markdownUrl)));
 
-        when(ingestionService.ingest(eq("gdpr.html"), eq(htmlBytes), eq("text/html"), eq(htmlUrl), eq("1.0"), eq("tenant-1"), eq("legal"), eq("PUBLIC")))
+        when(ingestionService.ingest(eq("gdpr.html"), eq(htmlBytes), eq("text/html"), eq(htmlUrl), eq("1.0"), any(), eq(true), eq("tenant-1"), eq("legal"), eq("PUBLIC")))
                 .thenReturn(IngestionResult.success(htmlUrl, "gdpr.html", "1.0", 2, "hash-html"));
 
-        when(ingestionService.ingest(eq("security.pdf"), eq(pdfBytes), eq("application/pdf"), eq(pdfUrl), eq("1.0"), eq("tenant-1"), eq("legal"), eq("PUBLIC")))
+        when(ingestionService.ingest(eq("security.pdf"), eq(pdfBytes), eq("application/pdf"), eq(pdfUrl), eq("1.0"), any(), eq(true), eq("tenant-1"), eq("legal"), eq("PUBLIC")))
                 .thenReturn(IngestionResult.success(pdfUrl, "security.pdf", "1.0", 5, "hash-pdf"));
 
-        when(ingestionService.ingest(eq("README.md"), eq(mdBytes), eq("text/markdown"), eq(markdownUrl), eq("1.0"), eq("tenant-1"), eq("legal"), eq("PUBLIC")))
+        when(ingestionService.ingest(eq("README.md"), eq(mdBytes), eq("text/markdown"), eq(markdownUrl), eq("1.0"), any(), eq(true), eq("tenant-1"), eq("legal"), eq("PUBLIC")))
                 .thenReturn(IngestionResult.success(markdownUrl, "README.md", "1.0", 1, "hash-md"));
 
         BatchUrlIngestionRequest request = new BatchUrlIngestionRequest(
                 List.of(htmlUrl, pdfUrl, markdownUrl),
                 "1.0",
-                "PUBLIC"
+                "PUBLIC",
+                null,
+                true
         );
 
         BatchUrlIngestionResponse response = webIngestionService.ingestBatch(request, "tenant-1", "legal");
@@ -90,16 +92,18 @@ class WebIngestionServiceTest {
         when(safeFetcher.fetch(blockedUrl)).thenThrow(new UrlSafetyException("Blocked internal/private IP address (127.0.0.1)"));
         when(safeFetcher.fetch(safeUrl2)).thenReturn(new SafeFetcher.FetchedContent(body2, "application/pdf", URI.create(safeUrl2)));
 
-        when(ingestionService.ingest(eq("doc1.html"), eq(body1), eq("text/html"), eq(safeUrl1), any(), any(), any(), any()))
+        when(ingestionService.ingest(eq("doc1.html"), eq(body1), eq("text/html"), eq(safeUrl1), any(), any(), eq(true), any(), any(), any()))
                 .thenReturn(IngestionResult.success(safeUrl1, "doc1.html", "1.0", 1, "hash-1"));
 
-        when(ingestionService.ingest(eq("doc2.pdf"), eq(body2), eq("application/pdf"), eq(safeUrl2), any(), any(), any(), any()))
+        when(ingestionService.ingest(eq("doc2.pdf"), eq(body2), eq("application/pdf"), eq(safeUrl2), any(), any(), eq(true), any(), any(), any()))
                 .thenReturn(IngestionResult.success(safeUrl2, "doc2.pdf", "1.0", 3, "hash-2"));
 
         BatchUrlIngestionRequest request = new BatchUrlIngestionRequest(
                 List.of(safeUrl1, blockedUrl, safeUrl2),
                 "1.0",
-                "PUBLIC"
+                "PUBLIC",
+                null,
+                true
         );
 
         BatchUrlIngestionResponse response = webIngestionService.ingestBatch(request, "tenant-org", "compliance");

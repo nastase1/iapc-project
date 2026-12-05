@@ -51,6 +51,19 @@ public class IngestionService {
                                   String tenantId,
                                   String orgUnit,
                                   String accessLevel) {
+        return ingest(sourceName, content, contentType, customDocId, version, null, true, tenantId, orgUnit, accessLevel);
+    }
+
+    public IngestionResult ingest(String sourceName,
+                                  byte[] content,
+                                  String contentType,
+                                  String customDocId,
+                                  String version,
+                                  String validFrom,
+                                  boolean isLatest,
+                                  String tenantId,
+                                  String orgUnit,
+                                  String accessLevel) {
         try {
             ParsedDocument parsedDoc = parserService.parse(sourceName, content, contentType);
             String docId = (customDocId != null && !customDocId.isBlank()) ? customDocId : parsedDoc.docId();
@@ -75,8 +88,8 @@ public class IngestionService {
                     version,
                     sourceName,
                     parsedDoc.checksum(),
-                    true,
-                    null,
+                    isLatest,
+                    validFrom,
                     tenantId,
                     orgUnit,
                     accessLevel
@@ -88,8 +101,8 @@ public class IngestionService {
                 return IngestionResult.failed(docId, sourceName, version, "No readable text content found");
             }
 
-            // S1 T2: Atomic replacement of chunks within a database transaction
-            replaceChunksAtomically(docId, version, tenantId, chunks);
+            // S1 T2 & S2 T2: Atomic replacement of chunks and versioning update within a database transaction
+            replaceChunksAtomically(docId, version, tenantId, isLatest, chunks);
 
             log.info("Successfully {} document '{}' (docId: {}, version: {}) -> {} chunks",
                     isExisting ? "updated" : "ingested", sourceName, docId, version, chunks.size());
@@ -112,8 +125,22 @@ public class IngestionService {
                                                           String tenantId,
                                                           String orgUnit,
                                                           String accessLevel) {
+        return ingestAsync(sourceName, content, contentType, customDocId, version, null, true, tenantId, orgUnit, accessLevel);
+    }
+
+    @Async
+    public CompletableFuture<IngestionResult> ingestAsync(String sourceName,
+                                                          byte[] content,
+                                                          String contentType,
+                                                          String customDocId,
+                                                          String version,
+                                                          String validFrom,
+                                                          boolean isLatest,
+                                                          String tenantId,
+                                                          String orgUnit,
+                                                          String accessLevel) {
         return CompletableFuture.completedFuture(
-                ingest(sourceName, content, contentType, customDocId, version, tenantId, orgUnit, accessLevel)
+                ingest(sourceName, content, contentType, customDocId, version, validFrom, isLatest, tenantId, orgUnit, accessLevel)
         );
     }
 
@@ -135,14 +162,40 @@ public class IngestionService {
     }
 
     public void replaceChunksAtomically(String docId, String version, String tenantId, List<Document> chunks) {
+        replaceChunksAtomically(docId, version, tenantId, true, chunks);
+    }
+
+    public void replaceChunksAtomically(String docId, String version, String tenantId, boolean isLatest, List<Document> chunks) {
         if (transactionTemplate != null) {
             transactionTemplate.executeWithoutResult(status -> {
+                if (isLatest) {
+                    demotePreviousVersions(docId, version, tenantId);
+                }
                 removeExistingChunks(docId, version, tenantId);
                 vectorStore.accept(chunks);
             });
         } else {
+            if (isLatest) {
+                demotePreviousVersions(docId, version, tenantId);
+            }
             removeExistingChunks(docId, version, tenantId);
             vectorStore.accept(chunks);
+        }
+    }
+
+    public void demotePreviousVersions(String docId, String currentVersion, String tenantId) {
+        try {
+            int updated = jdbcTemplate.update(
+                    "UPDATE vector_store SET metadata = jsonb_set(metadata::jsonb, '{is_latest}', 'false'::jsonb) " +
+                            "WHERE metadata->>'doc_id' = ? AND metadata->>'tenant_id' = ? AND (metadata->>'version' IS NULL OR metadata->>'version' != ?)",
+                    docId, (tenantId == null ? "default-org" : tenantId), (currentVersion == null ? "1.0" : currentVersion)
+            );
+            if (updated > 0) {
+                log.info("Demoted {} existing chunks of docId '{}' (tenant: '{}') to is_latest = false",
+                        updated, docId, tenantId);
+            }
+        } catch (Exception e) {
+            log.debug("Demotion of previous versions skipped/failed (safe to ignore if table does not exist): {}", e.getMessage());
         }
     }
 

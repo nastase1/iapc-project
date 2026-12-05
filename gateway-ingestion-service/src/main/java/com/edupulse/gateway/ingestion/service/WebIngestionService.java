@@ -50,6 +50,8 @@ public class WebIngestionService {
                         contentType,
                         url,
                         request.version(),
+                        request.validFrom(),
+                        Boolean.TRUE.equals(request.isLatest()),
                         tenantId,
                         orgUnit,
                         request.accessLevel()
