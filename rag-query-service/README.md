@@ -94,6 +94,28 @@ postman collection run "rag-query-service/postman/Story 3 Task 1" --no-report-ev
 
 The default `base_url` is `http://localhost:8081`. Override it with `--env-var "base_url=http://localhost:8080"` when using a gateway. For connected mode or the gateway, supply a valid bearer JWT as the Postman `jwt` environment variable. The collection stores no token.
 
+## Synthetic query logging and rejection events
+
+Original-query logging is disabled by default. In demo mode it requires both one exact synthetic query configured on the server and TRACE logging for the controller package. Requests with other query text and all connected requests leave the original query out of the logs. The matching demo query is logged before normalization, with control characters escaped.
+
+For a local rehearsal, configure the synthetic sample in a PowerShell terminal at the repository root.
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = 'demo'
+$env:RAG_LOGGING_SYNTHETIC_QUERY = 'Please, explain GDPR???'
+$env:LOGGING_LEVEL_COM_EDUPULSE_RAG_CONTROLLER = 'TRACE'
+mvn -pl rag-query-service "-Dspring-boot.run.arguments=--eureka.client.enabled=false" spring-boot:run
+```
+
+From a second terminal, submit the exact text. The response has normalized `query` equal to `explain GDPR`, and the service log shows the original synthetic wording. Use only synthetic text for this setting, and remove `RAG_LOGGING_SYNTHETIC_QUERY` and the TRACE override after the rehearsal.
+
+```powershell
+Invoke-RestMethod -Method Post http://localhost:8081/api/rag/query -ContentType 'application/json' `
+    -Body '{"query":"Please, explain GDPR???"}'
+```
+
+Invalid metadata filters (400), failed authentication (401), and insufficient authorization (403) emit fixed WARN messages with the HTTP status and error code. Rejection logs contain no request text, header values, tokens, filter values, or exceptions.
+
 ## Verification
 
 ```powershell

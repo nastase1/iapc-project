@@ -38,6 +38,10 @@ management:
       exposure:
         include: health,info
 
+rag:
+  logging:
+    synthetic-query: ""
+
 ---
 spring:
   config:

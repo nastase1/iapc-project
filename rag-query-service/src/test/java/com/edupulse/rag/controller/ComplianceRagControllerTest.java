@@ -1,5 +1,9 @@
 package com.edupulse.rag.controller;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.edupulse.rag.preretrieval.AcronymExpander;
 import com.edupulse.rag.preretrieval.MultiQueryExpander;
 import com.edupulse.rag.preretrieval.QueryNormalizer;
@@ -12,16 +16,19 @@ import com.edupulse.rag.retrieval.RetrievedChunk;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -37,15 +44,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ComplianceRagControllerTest {
-    private final MockMvc mvc = MockMvcBuilders
+    private final MockMvc mvc = demoMvc(new MockEnvironment());
+
+    private static MockMvc demoMvc(MockEnvironment environment) {
+        return MockMvcBuilders
             .standaloneSetup(new ComplianceRagController(new QueryNormalizer(),
                     new AcronymExpander(Path.of("config", "acronyms.txt").toString()), new SafeMetadataFilter(),
                     new MultiQueryExpander(question -> question.startsWith("ce spune GDPR") ? List.of(
                             "Descrie cerințele GDPR privind păstrarea datelor",
                             "Care sunt regulile GDPR pentru păstrarea datelor",
                             "Cum reglementează GDPR păstrarea datelor") : List.of()),
-                    new MockEnvironment(), Optional.empty(), Optional.empty()))
+                    environment, Optional.empty(), Optional.empty()))
             .build();
+    }
 
     private static final String ORIGINAL = "explain GDPR (General Data Protection Regulation)";
     private static final List<String> ALTERNATIVES = List.of(
@@ -192,8 +203,11 @@ class ComplianceRagControllerTest {
     }
 
     private static MockMvc connectedMvc(RankedChunkRetriever retriever) {
+        return connectedMvc(retriever, new MockEnvironment());
+    }
+
+    private static MockMvc connectedMvc(RankedChunkRetriever retriever, MockEnvironment environment) {
         var expander = new MultiQueryExpander(question -> ALTERNATIVES);
-        var environment = new MockEnvironment();
         environment.setActiveProfiles("connected");
         return MockMvcBuilders.standaloneSetup(new ComplianceRagController(new QueryNormalizer(),
                 new AcronymExpander(Path.of("config", "acronyms.txt").toString()), new SafeMetadataFilter(), expander,
@@ -203,6 +217,93 @@ class ComplianceRagControllerTest {
 
     private static String token(String tenant, List<String> roles) {
         return RetrievalTestIdentity.token(tenant, "compliance", roles, "edupulse-gateway", Instant.now().plusSeconds(120));
+    }
+
+    @Test
+    void originalQueryLoggingIsDisabledByDefaultEvenAtTrace() throws Exception {
+        try (var logs = new ControllerLogs()) {
+            mvc.perform(post("/api/rag/query").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"query\":\"Please, explain GDPR???\"}"))
+                    .andExpect(status().isOk());
+            assertThat(logs.messages()).isEmpty();
+        }
+    }
+
+    @Test
+    void logsOnlyTheExactConfiguredDemoQueryBeforeNormalizationWithControlsEscaped() throws Exception {
+        String synthetic = "  Please,\r\nexplain GDPR???  ";
+        var environment = new MockEnvironment().withProperty("rag.logging.synthetic-query", synthetic);
+        var json = new ObjectMapper();
+        try (var logs = new ControllerLogs()) {
+            demoMvc(environment).perform(post("/api/rag/query").contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of("query", synthetic))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.query").value("explain GDPR"));
+            demoMvc(environment).perform(post("/api/rag/query").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"query\":\"another query that must stay private\"}"))
+                    .andExpect(status().isOk());
+            connectedMvc((query, filters, security) -> List.of(), environment)
+                    .perform(post("/api/rag/query").header("Authorization", "Bearer " + token("school-a", OFFICER))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of("query", synthetic))))
+                    .andExpect(status().isOk());
+            assertThat(logs.messages()).containsExactly(
+                    "Original RAG query (synthetic demo):   Please,\\u{D}\\u{A}explain GDPR???  ");
+        }
+    }
+
+    @Test
+    void logsOnlyFixedEventsForRejectedCredentialsScopeAndFilters() throws Exception {
+        String invalidRequest = """
+                {"query":"private query fixture","filters":{"tenant_id":"private tenant fixture"}}
+                """;
+        MockMvc connected = connectedMvc((query, filters, security) -> {
+            throw new AssertionError("Rejected requests must not reach retrieval");
+        }, new MockEnvironment().withProperty("rag.logging.synthetic-query", "private query fixture"));
+        try (var logs = new ControllerLogs()) {
+            connected.perform(post("/api/rag/query").header("Authorization", "Bearer bad-credential-fixture")
+                            .contentType(MediaType.APPLICATION_JSON).content(invalidRequest))
+                    .andExpect(status().isUnauthorized());
+            connected.perform(post("/api/rag/query")
+                            .header("Authorization", "Bearer " + token("school-a", List.of("ROLE_OTHER")))
+                            .contentType(MediaType.APPLICATION_JSON).content(invalidRequest))
+                    .andExpect(status().isForbidden());
+            connected.perform(post("/api/rag/query").header("Authorization", "Bearer " + token("school-a", OFFICER))
+                            .contentType(MediaType.APPLICATION_JSON).content(invalidRequest))
+                    .andExpect(status().isBadRequest());
+            assertThat(logs.messages()).containsExactly(
+                    "RAG query rejected (HTTP 401, invalid_token)",
+                    "RAG query rejected (HTTP 403, insufficient_scope)",
+                    "RAG query rejected (HTTP 400, invalid_filters)");
+            assertThat(logs.events.list).allSatisfy(event -> {
+                assertThat(event.getLevel()).isEqualTo(Level.WARN);
+                assertThat(event.getArgumentArray()).isNullOrEmpty();
+                assertThat(event.getThrowableProxy()).isNull();
+            });
+        }
+    }
+
+    private static final class ControllerLogs implements AutoCloseable {
+        private final Logger logger = (Logger) LoggerFactory.getLogger(ComplianceRagController.class);
+        private final Level previousLevel = logger.getLevel();
+        private final ListAppender<ILoggingEvent> events = new ListAppender<>();
+
+        private ControllerLogs() {
+            events.start();
+            logger.addAppender(events);
+            logger.setLevel(Level.TRACE);
+        }
+
+        List<String> messages() {
+            return events.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+        }
+
+        @Override
+        public void close() {
+            logger.detachAppender(events);
+            logger.setLevel(previousLevel);
+            events.stop();
+        }
     }
 
     @Test
