@@ -1,0 +1,7 @@
+**
+!pom.xml
+!gateway-ingestion-service/
+gateway-ingestion-service/**
+!gateway-ingestion-service/pom.xml
+!gateway-ingestion-service/src/
+!gateway-ingestion-service/src/**
