@@ -38,6 +38,22 @@ audit:
     concurrency: ${GAP_CONCURRENCY:4}         # analize simultane
     queue-capacity: ${GAP_QUEUE_CAPACITY:20}  # in asteptare; peste limita => 429
 
+  # Story 4: retrieval quality and grounding
+  rerank:
+    enabled: true
+    url: https://api.cohere.com/v2/rerank
+    model: rerank-v3.5            # pinned: change only together with a new MRR baseline
+    api-key: ${RERANK_API_KEY:}   # never commit; empty = reranker off, retrieval order is used
+    top-n: 20
+    top-k: 5
+    timeout: 3s
+  grounding:
+    min-similarity: 0.35          # provisional, calibrate on the golden set; below it the question is refused
+  pipeline:
+    stitch-window: 1              # neighbors on each side of a retrieved chunk (0 = off)
+    token-budget: 3000            # max tokens of stitched context sent to the model
+    min-overlap-chars: 20         # shortest chunk overlap removed when stitching
+
 eureka:
   client:
     service-url:
