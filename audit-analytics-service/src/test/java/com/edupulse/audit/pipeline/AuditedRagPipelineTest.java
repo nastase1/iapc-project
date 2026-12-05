@@ -6,6 +6,7 @@ import com.edupulse.audit.grounding.GroundedAnswer;
 import com.edupulse.audit.grounding.GroundedAnswerService;
 import com.edupulse.audit.grounding.GroundingProperties;
 import com.edupulse.audit.postretrieval.Chunk;
+import com.edupulse.audit.postretrieval.RetrievalScope;
 import com.edupulse.audit.rerank.RerankScorer;
 import com.edupulse.audit.rerank.RerankingService;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,10 @@ class AuditedRagPipelineTest {
     private final AuditService audit = mock(AuditService.class);
     private final AtomicInteger llmCalls = new AtomicInteger();
 
+    private static RetrievalScope scope(String tenant) {
+        return RetrievalScope.forUser(tenant, "finance");
+    }
+
     private static Chunk chunk(int index, String text) {
         return new Chunk("gdpr", "1", index, "gdpr.pdf", 33, text);
     }
@@ -44,7 +49,7 @@ class AuditedRagPipelineTest {
             }
             return llmReply;
         }, new GroundingProperties(MIN, null));
-        var inner = new RagPipeline(new RerankingService(identity, 20, 5), tenant -> (d, v, i) -> Optional.empty(),
+        var inner = new RagPipeline(new RerankingService(identity, 20, 5), scope -> (d, v, i) -> Optional.empty(),
                 grounding, new PipelineProperties(0, 3000, 20), MIN);
         return new AuditedRagPipeline(inner, audit);
     }
@@ -62,7 +67,7 @@ class AuditedRagPipelineTest {
     @Test
     void answeredQuestionIsAuditedWithTheContextTheModelSaw() {
         GroundedAnswer answer = pipeline("Within 72 hours [1].", false)
-                .answer("How fast must a breach be reported?", "tenant-a", "officer", evidence());
+                .answer("How fast must a breach be reported?", scope("tenant-a"), "officer", evidence());
 
         assertThat(answer.refused()).isFalse();
         AuditEventRequest event = recorded("tenant-a");
@@ -79,7 +84,7 @@ class AuditedRagPipelineTest {
     void refusalWithoutEvidenceIsAuditedWithEmptyContextAndNoModelCall() {
         var weak = List.of(new RetrievedChunk(chunk(1, "unrelated"), 0.05));
 
-        GroundedAnswer answer = pipeline("never [1]", false).answer("What is the capital of France?", "t", "u", weak);
+        GroundedAnswer answer = pipeline("never [1]", false).answer("What is the capital of France?", scope("t"), "u", weak);
 
         assertThat(answer.refused()).isTrue();
         assertThat(llmCalls.get()).isZero();
@@ -90,7 +95,7 @@ class AuditedRagPipelineTest {
 
     @Test
     void ungroundedModelAnswerIsAuditedAsRefusedWithTheContextItSaw() {
-        pipeline("Five years.", false).answer("q", "t", "u", evidence()); // no [n] citation
+        pipeline("Five years.", false).answer("q", scope("t"), "u", evidence()); // no [n] citation
 
         AuditEventRequest event = recorded("t");
         assertThat(event.eventType()).isEqualTo("RAG_REFUSED");
@@ -101,7 +106,7 @@ class AuditedRagPipelineTest {
     void pipelineFailureIsAuditedAndRethrown() {
         var failing = pipeline("x", true);
 
-        assertThatThrownBy(() -> failing.answer("q", "t", "u", evidence())).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> failing.answer("q", scope("t"), "u", evidence())).isInstanceOf(IllegalStateException.class);
 
         AuditEventRequest event = recorded("t");
         assertThat(event.eventType()).isEqualTo("RAG_ERROR");
@@ -112,7 +117,7 @@ class AuditedRagPipelineTest {
     void auditWriteFailureNeverFailsTheQuery() {
         doThrow(new IllegalStateException("db down")).when(audit).record(any(), any());
 
-        GroundedAnswer answer = pipeline("Within 72 hours [1].", false).answer("q", "t", "u", evidence());
+        GroundedAnswer answer = pipeline("Within 72 hours [1].", false).answer("q", scope("t"), "u", evidence());
 
         assertThat(answer.refused()).isFalse();
         verify(audit).record(any(), any());

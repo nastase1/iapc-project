@@ -7,6 +7,7 @@ import com.edupulse.audit.postretrieval.Chunk;
 import com.edupulse.audit.postretrieval.ChunkNeighborLookup;
 import com.edupulse.audit.postretrieval.NeighborStitcher;
 import com.edupulse.audit.postretrieval.Passage;
+import com.edupulse.audit.postretrieval.RetrievalScope;
 import com.edupulse.audit.rerank.RerankingService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,7 +23,7 @@ import java.util.function.Function;
  * <ul>
  *     <li>Chunks under the grounding similarity threshold are dropped first, so a question with no evidence
  *     costs neither a rerank call nor an LLM call.</li>
- *     <li>Neighbors are read through a lookup scoped to the request's tenant.</li>
+ *     <li>Neighbors are read through a lookup restricted to the request's scope.</li>
  *     <li>A stitched passage inherits the best similarity of the retrieved chunks it contains.</li>
  * </ul>
  */
@@ -31,27 +32,27 @@ public class RagPipeline {
     private static final Logger log = LoggerFactory.getLogger(RagPipeline.class);
 
     private final RerankingService reranker;
-    private final Function<String, ChunkNeighborLookup> lookupForTenant;
+    private final Function<RetrievalScope, ChunkNeighborLookup> lookupForScope;
     private final GroundedAnswerService grounding;
     private final PipelineProperties props;
     private final double minSimilarity;
 
-    public RagPipeline(RerankingService reranker, Function<String, ChunkNeighborLookup> lookupForTenant,
+    public RagPipeline(RerankingService reranker, Function<RetrievalScope, ChunkNeighborLookup> lookupForScope,
                        GroundedAnswerService grounding, PipelineProperties props, double minSimilarity) {
         this.reranker = reranker;
-        this.lookupForTenant = lookupForTenant;
+        this.lookupForScope = lookupForScope;
         this.grounding = grounding;
         this.props = props;
         this.minSimilarity = minSimilarity;
     }
 
     /** @param retrieved retrieval output, best first */
-    public GroundedAnswer answer(String question, String tenantId, List<RetrievedChunk> retrieved) {
-        return run(question, tenantId, retrieved).answer();
+    public GroundedAnswer answer(String question, RetrievalScope scope, List<RetrievedChunk> retrieved) {
+        return run(question, scope, retrieved).answer();
     }
 
     /** Like {@link #answer} but also returns the passages sent to the model, for the audit trail. */
-    public GroundedAnswerService.Result run(String question, String tenantId, List<RetrievedChunk> retrieved) {
+    public GroundedAnswerService.Result run(String question, RetrievalScope scope, List<RetrievedChunk> retrieved) {
         List<RetrievedChunk> relevant = retrieved.stream().filter(r -> r.similarity() >= minSimilarity).toList();
         if (relevant.isEmpty()) {
             log.info("No retrieved chunk above similarity {} ({} retrieved): refusing early", minSimilarity,
@@ -65,7 +66,7 @@ public class RagPipeline {
 
         List<Chunk> top = reranker.rerank(question, relevant.stream().map(RetrievedChunk::chunk).toList());
 
-        NeighborStitcher stitcher = new NeighborStitcher(lookupForTenant.apply(tenantId),
+        NeighborStitcher stitcher = new NeighborStitcher(lookupForScope.apply(scope),
                 NeighborStitcher.APPROX_TOKENS, props.minOverlapChars());
         List<Passage> passages = stitcher.stitch(top, props.stitchWindow(), props.tokenBudget());
 

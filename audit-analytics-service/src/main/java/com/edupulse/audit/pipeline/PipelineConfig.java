@@ -17,7 +17,7 @@ public class PipelineConfig {
     RagPipeline ragPipeline(RerankingService reranker, ChunkNeighborLookupFactory lookups,
                             GroundedAnswerService grounding, PipelineProperties props,
                             GroundingProperties groundingProps) {
-        return new RagPipeline(reranker, lookups::forTenant, grounding, props, groundingProps.minSimilarity());
+        return new RagPipeline(reranker, lookups::forScope, grounding, props, groundingProps.minSimilarity());
     }
 
     @Bean

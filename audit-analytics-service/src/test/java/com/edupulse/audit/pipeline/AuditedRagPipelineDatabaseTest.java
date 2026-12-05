@@ -6,6 +6,7 @@ import com.edupulse.audit.audit.AuditService;
 import com.edupulse.audit.grounding.GroundedAnswerService;
 import com.edupulse.audit.grounding.GroundingProperties;
 import com.edupulse.audit.postretrieval.Chunk;
+import com.edupulse.audit.postretrieval.RetrievalScope;
 import com.edupulse.audit.rerank.RerankingService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -37,15 +38,15 @@ class AuditedRagPipelineDatabaseTest {
         String tenant = "it-" + UUID.randomUUID();
         try {
             var inner = new RagPipeline(new RerankingService((q, d) -> List.of(new com.edupulse.audit.rerank.RerankScorer.Score(0, 1)), 20, 5),
-                    t -> (doc, v, i) -> Optional.empty(),
+                    s -> (doc, v, i) -> Optional.empty(),
                     new GroundedAnswerService((s, u) -> "Within 72 hours [1].", new GroundingProperties(0.35, null)),
                     new PipelineProperties(0, 3000, 20), 0.35);
             var pipeline = new AuditedRagPipeline(inner, audit);
             var evidence = List.of(new RetrievedChunk(
                     new Chunk("gdpr", "1", 4, "gdpr.pdf", 33, "The controller shall notify within 72 hours."), 0.8));
 
-            pipeline.answer("How fast must a breach be reported?", tenant, "officer", evidence);
-            pipeline.answer("What is the capital of France?", tenant, "officer",
+            pipeline.answer("How fast must a breach be reported?", RetrievalScope.forUser(tenant, "finance"), "officer", evidence);
+            pipeline.answer("What is the capital of France?", RetrievalScope.forUser(tenant, "finance"), "officer",
                     List.of(new RetrievedChunk(new Chunk("gdpr", "1", 1, "gdpr.pdf", 1, "unrelated"), 0.05)));
 
             List<AuditEvent> events = audit.list(tenant, 10);
