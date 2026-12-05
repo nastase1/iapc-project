@@ -1,7 +1,10 @@
 package com.edupulse.gateway.ingestion.controller;
 
+import com.edupulse.gateway.ingestion.model.BatchUrlIngestionRequest;
+import com.edupulse.gateway.ingestion.model.BatchUrlIngestionResponse;
 import com.edupulse.gateway.ingestion.model.IngestionResult;
 import com.edupulse.gateway.ingestion.service.IngestionService;
+import com.edupulse.gateway.ingestion.service.WebIngestionService;
 import com.edupulse.gateway.security.SecurityConfig;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -19,9 +22,11 @@ import java.util.Objects;
 public class IngestionController {
 
     private final IngestionService ingestionService;
+    private final WebIngestionService webIngestionService;
 
-    public IngestionController(IngestionService ingestionService) {
+    public IngestionController(IngestionService ingestionService, WebIngestionService webIngestionService) {
         this.ingestionService = ingestionService;
+        this.webIngestionService = webIngestionService;
     }
 
     @PostMapping("/upload")
@@ -77,5 +82,21 @@ public class IngestionController {
                 "checksum", Objects.requireNonNullElse(result.checksum(), ""),
                 "message", result.message()
         ));
+    }
+
+    @PostMapping("/fetch")
+    public ResponseEntity<BatchUrlIngestionResponse> fetchUrls(
+            @RequestBody BatchUrlIngestionRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+
+        String tenantId = (jwt != null)
+                ? Objects.requireNonNullElse(jwt.getClaimAsString(SecurityConfig.TENANT_CLAIM), "default-org")
+                : "default-org";
+        String orgUnit = (jwt != null)
+                ? Objects.requireNonNullElse(jwt.getClaimAsString(SecurityConfig.ORG_UNIT_CLAIM), "default")
+                : "default";
+
+        BatchUrlIngestionResponse response = webIngestionService.ingestBatch(request, tenantId, orgUnit);
+        return ResponseEntity.ok(response);
     }
 }

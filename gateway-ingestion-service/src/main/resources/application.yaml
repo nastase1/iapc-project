@@ -32,6 +32,15 @@ spring:
         dimensions: 1536
 
 edupulse:
+  ingestion:
+    chunk-size: 800
+    chunk-overlap: 100
+    fetch:
+      allowed-domains: ${INGESTION_ALLOWED_DOMAINS:example.com,github.com,raw.githubusercontent.com,europa.eu,legislatie.just.ro}
+      https-only: true
+      timeout-seconds: 10
+      max-bytes: 5242880
+      max-redirects: 3
   security:
     jwt:
       secret: ${JWT_SECRET:change-me-dev-only-secret-at-least-32-bytes!!}
