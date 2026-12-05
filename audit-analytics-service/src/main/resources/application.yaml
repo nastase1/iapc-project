@@ -9,7 +9,7 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5434/edupulse_db}
     username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:postgres}   # dev default only; set DB_PASSWORD outside development
+    password: ${DB_PASSWORD:}   # no default: set DB_PASSWORD in the environment
     driver-class-name: org.postgresql.Driver
   sql:
     init:

@@ -483,7 +483,7 @@ The service validates the gateway's JWT itself (HS256, same `JWT_SECRET` and iss
 | `JWT_ISSUER` | `edupulse-gateway` | Expected token issuer |
 | `OPENAI_API_KEY` | `demo-key` | Without a real key every chunk ends up `NOT_ASSESSED` |
 | `EUREKA_URL` | `http://localhost:8080/eureka/` | Eureka server; in Docker use the Eureka container's address |
-| `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | local pgvector (`localhost:5434`) / `postgres` / `postgres` | The database lives outside the service; the defaults are for development only |
+| `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | local pgvector (`localhost:5434`) / `postgres` / none | The database lives outside the service. `DB_PASSWORD` has no default and must be set (for the local pgvector container, its compose file's password) |
 | `RAG_AUDIT_SERVICE_KEY` | none | Key for rag-query-service's internal retrieve endpoint (43 to 128 URL-safe characters, same value on both sides). Without it `/api/answers` returns 503 and gap analysis marks every requirement `NOT_ASSESSED` |
 | `audit.rag.base-url` / `audit.rag.timeout` | `http://rag-query-service` / `20s` | Eureka URL and timeout of calls to rag-query-service |
 | `GAP_CHUNK_SIZE` | `1500` | Max characters per regulation chunk |
