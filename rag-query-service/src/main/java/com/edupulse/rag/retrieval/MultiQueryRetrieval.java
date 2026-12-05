@@ -1,6 +1,5 @@
 package com.edupulse.rag.retrieval;
 
-import com.edupulse.rag.postretrieval.Chunk;
 import com.edupulse.rag.preretrieval.MultiQueryExpander;
 import com.edupulse.rag.preretrieval.SafeMetadataFilter;
 import org.slf4j.Logger;
@@ -28,7 +27,7 @@ public class MultiQueryRetrieval {
         Objects.requireNonNull(filters);
         Objects.requireNonNull(security);
         List<String> queries = expander.expand(expandedQuery);
-        List<List<Chunk>> rankings = new ArrayList<>();
+        List<List<RetrievedChunk>> rankings = new ArrayList<>();
         int failures = 0;
         for (String query : queries) {
             try {

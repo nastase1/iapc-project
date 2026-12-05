@@ -1,6 +1,5 @@
 package com.edupulse.rag.retrieval;
 
-import com.edupulse.rag.postretrieval.Chunk;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -23,22 +22,20 @@ public class ReciprocalRankFusion {
         this.k = k;
     }
 
-    public List<ScoredChunk> fuse(List<? extends List<Chunk>> rankings) {
-        Map<ChunkId, RankedChunk> chunks = new HashMap<>();
-        for (List<Chunk> ranking : rankings) {
-            Set<ChunkId> seen = new HashSet<>();
+    public List<ScoredChunk> fuse(List<? extends List<RetrievedChunk>> rankings) {
+        Map<RetrievedChunk, List<Integer>> ranksByChunk = new HashMap<>();
+        for (List<RetrievedChunk> ranking : rankings) {
+            Set<RetrievedChunk> seen = new HashSet<>();
             for (int position = 0; position < ranking.size(); position++) {
-                Chunk chunk = ranking.get(position);
-                ChunkId id = new ChunkId(chunk.docId(), chunk.version(), chunk.chunkIndex());
-                if (seen.add(id)) {
-                    chunks.computeIfAbsent(id, ignored -> new RankedChunk(chunk, new ArrayList<>()))
-                            .ranks().add(position + 1);
+                RetrievedChunk chunk = ranking.get(position);
+                if (seen.add(chunk)) {
+                    ranksByChunk.computeIfAbsent(chunk, ignored -> new ArrayList<>()).add(position + 1);
                 }
             }
         }
 
-        return chunks.values().stream()
-                .map(hit -> new ScoredChunk(hit.chunk(), hit.ranks().stream().sorted()
+        return ranksByChunk.entrySet().stream()
+                .map(hit -> new ScoredChunk(hit.getKey(), hit.getValue().stream().sorted()
                         .mapToDouble(rank -> 1.0 / (k + (double) rank)).sum()))
                 .sorted(Comparator.comparingDouble(ScoredChunk::score).reversed()
                         .thenComparing(hit -> hit.chunk().docId())
@@ -47,9 +44,5 @@ public class ReciprocalRankFusion {
                 .toList();
     }
 
-    public record ScoredChunk(Chunk chunk, double score) {}
-
-    private record ChunkId(String docId, String version, int chunkIndex) {}
-
-    private record RankedChunk(Chunk chunk, List<Integer> ranks) {}
+    public record ScoredChunk(RetrievedChunk chunk, double score) {}
 }

@@ -1,6 +1,5 @@
 package com.edupulse.rag.retrieval;
 
-import com.edupulse.rag.postretrieval.Chunk;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -9,8 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ReciprocalRankFusionTest {
-    private final Chunk a = new Chunk("a", "1", 0, "source", 1, "same text");
-    private final Chunk b = new Chunk("b", "1", 0, "source", 1, "same text");
+    private final RetrievedChunk a = new RetrievedChunk("a", "1", 0);
+    private final RetrievedChunk b = new RetrievedChunk("b", "1", 0);
 
     @Test
     void addsReciprocalScoresUsingOneBasedRanks() {
@@ -22,9 +21,9 @@ class ReciprocalRankFusionTest {
 
     @Test
     void countsOnlyFirstOccurrenceWithinOneRankingAndKeepsDistinctChunkIds() {
-        var duplicate = new Chunk("a", "1", 0, "source", 1, "different text");
-        var nextVersion = new Chunk("a", "2", 0, "source", 1, a.text());
-        var nextChunk = new Chunk("a", "1", 1, "source", 1, a.text());
+        var duplicate = new RetrievedChunk("a", "1", 0);
+        var nextVersion = new RetrievedChunk("a", "2", 0);
+        var nextChunk = new RetrievedChunk("a", "1", 1);
         var hits = new ReciprocalRankFusion(0).fuse(List.of(List.of(a, duplicate, b, nextVersion, nextChunk)));
         assertEquals(List.of(a, b, nextVersion, nextChunk),
                 hits.stream().map(ReciprocalRankFusion.ScoredChunk::chunk).toList());
