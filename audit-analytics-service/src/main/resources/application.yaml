@@ -39,6 +39,10 @@ audit:
     queue-capacity: ${GAP_QUEUE_CAPACITY:20}  # in asteptare; peste limita => 429
 
   # Story 4: retrieval quality and grounding
+  rag:
+    base-url: http://rag-query-service
+    service-key: ${RAG_AUDIT_SERVICE_KEY:}   # never commit; empty = /api/answers answers 503
+    timeout: 20s
   rerank:
     enabled: true
     url: https://api.cohere.com/v2/rerank

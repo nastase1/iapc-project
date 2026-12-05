@@ -278,18 +278,47 @@ retrieval (hybrid search, metadata filters)           upstream, not part of Stor
  Evaluation (T4): golden set + harness (recall@k, MRR) measure steps 1–3 end to end.
 ```
 
-`RagPipeline.answer(question, tenantId, retrieved)` (`com.edupulse.audit.pipeline`) runs steps 1–4. A stitched passage inherits the best similarity of the retrieved chunks it contains.
+`RagPipeline.answer(question, scope, retrieved)` (`com.edupulse.audit.pipeline`) runs steps 1–4. A stitched passage inherits the best similarity of the retrieved chunks it contains.
+
+### Integration with `rag-query-service`
+
+The audit service hosts the grounded-answer endpoint; `rag-query-service` never calls it back, so there is no circular dependency.
+
+```text
+client ──JWT──▶ gateway ──▶ POST /api/answers (audit-analytics-service)
+                                   │  Authorization: <user JWT> + X-Audit-Service-Key
+                                   ▼
+                      POST /internal/rag/retrieve (rag-query-service, not routed by the gateway)
+                                   │  {"candidates":[{docId, version, chunkIndex, source, page, text, cosineSimilarity}], "partial": false}
+                                   ▼
+                      rerank → stitching → grounding → audit event → {answer, citations, refused, partial}
+```
+
+* **Identity:** the user's own token is forwarded, so rag-query-service derives tenant and org unit from it. The audit service reads the same claims (`tenant_id`, `org_unit`) to build the `RetrievalScope` used by neighbor stitching; a token without them gets **403** and nothing is called.
+* **Service key:** `RAG_AUDIT_SERVICE_KEY` (43 to 128 URL-safe characters) authorizes this service on the internal endpoint. It is read from the environment, never committed or logged. Without it `/api/answers` answers **503** and the failure is audited.
+* **Scope mapping:** rag-query-service grants only access level `PUBLIC` to users, so `RetrievalScope.USER_ACCESS_LEVELS` is `PUBLIC` as well. If one side changes, change both.
+* **Similarity:** the raw cosine score is used as the 0..1 similarity (negative values become 0). The 0.35 threshold is provisional until calibrated on the golden set.
+* **Errors:** RAG 401 → 401, 403 → 403, 400 → 400, anything else or timeout → 503; a `RAG_ERROR` audit event is written and the response never contains the token, the key or upstream bodies.
+* **Limits of v1:** the internal endpoint takes only the question (no metadata filters), and `partial: true` means part of the searches failed, so the evidence may be incomplete.
+
+`POST /api/answers` (ADMIN, COMPLIANCE_OFFICER; also routed by the gateway):
+
+```json
+{"query": "How long must student records be retained?"}
+```
+
+returns `{"answer": "...", "citations": [...], "refused": false, "partial": false}`. The question is limited to 2000 characters.
 
 ### Status
 
 | Task | What | Status | Still open |
 | :--- | :--- | :--- | :--- |
 | **T1** | Reranker | Implemented and tested (`com.edupulse.audit.rerank`) | MRR before/after needs the live system and a reranker API key |
-| **T2** | Neighbor stitching | Implemented and tested (`com.edupulse.audit.postretrieval`), JDBC lookup on the real `vector_store` schema | Real-Postgres test is written but only runs with `EDUPULSE_IT_DB` set (not yet run) |
+| **T2** | Neighbor stitching | Implemented and tested (`com.edupulse.audit.postretrieval`), JDBC lookup on the real `vector_store` schema | Lookup is scoped to tenant, org unit and access level; the real-Postgres test (`EDUPULSE_IT_DB`) passes against the pgvector container |
 | **T3** | Citations and grounding | Implemented and tested (`com.edupulse.audit.grounding`), 10 out-of-scope questions refused | Threshold 0.35 is provisional, to be calibrated on the golden set |
 | **T4** | Golden set and evaluation | Harness, six sample documents and a 42-question golden set committed | Baseline report: needs ingestion and retrieval running end to end |
 | Audit | Every pipeline question recorded in the audit trail | Implemented and tested, including against a real Postgres (`AuditedRagPipeline`) | Real latency figures need the live system |
-| Wiring | Retrieved chunks → `RagPipeline` | Not done: no endpoint calls the pipeline yet; `rag-query-service` still returns a stub from `POST /api/rag/query` | Needs real retrieval that returns chunks with similarity, fetched through `RagQueryClient` |
+| Wiring | Retrieved chunks → `RagPipeline` | `POST /api/answers` fetches candidates from `POST /internal/rag/retrieve` with the user's token and runs the pipeline; gap analysis uses the same call. Covered by unit tests with mocked RAG | Not yet run against a live `connected` rag-query-service with ingested documents; needs `RAG_AUDIT_SERVICE_KEY` on both sides |
 
 ### T1: Reranker (`com.edupulse.audit.rerank`)
 
@@ -317,7 +346,7 @@ retrieval (hybrid search, metadata filters)           upstream, not part of Stor
 * **Token budget:** retrieved chunks are taken first (rank order), then neighbors, nearest first, alternating before/after. A chunk that does not fit is skipped. `Passage.tokens` is the sum of the chunk tokens before overlap removal, so the real size is never above the budget. The default counter `NeighborStitcher.APPROX_TOKENS` is a rough 4 chars/token; pass the real tokenizer when available.
 * **Boundaries:** a neighbor must have the same `docId` and `version` as the hit and the requested `chunk_index`, whatever the lookup returns, so stitching never crosses documents or mixes versions.
 * **Edges:** first chunk (no previous), last chunk (no next) and single-chunk documents are covered by tests.
-* **Lookup:** `JdbcChunkNeighborLookup` reads neighbors from the `vector_store` table written by ingestion (`doc_id`, `version`, `chunk_index`, `tenant_id` in the `metadata` column). The table holds every organization, so the lookup is **always scoped to the request's tenant**: create it with `ChunkNeighborLookupFactory.forTenant(tenantId)`. A database failure is logged and treated as "no neighbor", so the answer is built from the retrieved chunks alone.
+* **Lookup:** `JdbcChunkNeighborLookup` reads neighbors from the `vector_store` table written by ingestion (`doc_id`, `version`, `chunk_index`, `tenant_id`, `org_unit`, `access_level` in the `metadata` column). The table holds every organization, so the lookup is **always scoped to the request's `RetrievalScope`** (tenant, org unit and allowed access levels, matched only when stored as JSON strings): create it with `ChunkNeighborLookupFactory.forScope(scope)`. A neighbor the user could not have retrieved is never stitched in. A database failure is logged and treated as "no neighbor", so the answer is built from the retrieved chunks alone.
 
 | Property | Default | Meaning |
 | :--- | :--- | :--- |
@@ -360,13 +389,13 @@ Tests: `GroundedAnswerServiceTest` includes 10 out-of-scope questions (geography
 
 ### Audit trail of every question (`AuditedRagPipeline`)
 
-`AuditedRagPipeline.answer(question, tenantId, userId, retrieved)` runs `RagPipeline` and writes one event to `audit_event` per question, so the conversation history and the exact context behind every answer can be reviewed (see [Audit trail and latency NFR](#audit-trail-and-latency-nfr)):
+`AuditedRagPipeline.answer(question, scope, userId, retrieved)` runs `RagPipeline` and writes one event to `audit_event` per question, so the conversation history and the exact context behind every answer can be reviewed (see [Audit trail and latency NFR](#audit-trail-and-latency-nfr)):
 
 | `eventType` | When | `context` field |
 | :--- | :--- | :--- |
 | `RAG_QUERY` | An answer with citations was returned | The context blocks sent to the model, with their `Source / Version / Page` headers |
 | `RAG_REFUSED` | No evidence above the threshold, or the model's answer was ungrounded | What the model saw; empty if no model call was made |
-| `RAG_ERROR` | The pipeline threw (for example the LLM was unavailable) | empty; `answer` holds the exception type, which is then rethrown |
+| `RAG_ERROR` | The pipeline threw (for example the LLM was unavailable), or retrieval from rag-query-service failed | empty; `answer` holds the exception type (or `retrieval:<reason>`); pipeline exceptions are rethrown |
 
 * `latencyMs` is the end-to-end time of the pipeline including answer generation, so it feeds `GET /api/audit/stats/latency` and is a conservative figure for the 2.0 s NFR (the requirement counts only the time until streaming starts).
 * The context is stored in the audit event only; `GroundedAnswer` returned to API clients carries just the cited snippets.
@@ -417,7 +446,7 @@ Not provided: fetching external sources (URL validation, allowlist, SSRF protect
 `POST /api/gap-analysis/run` with `{"targetFramework": "SOX", "regulationText": "..."}` returns **202 Accepted** immediately with a `PENDING` report and a `Location` header. In the background the service:
 
 1. splits the regulation into structure-aware chunks (headings such as `Article`, `Section`, `1.2`, `#`);
-2. queries `rag-query-service` (through Eureka) for the existing internal policies matching each chunk;
+2. retrieves the existing internal policies matching each chunk from `rag-query-service` (through Eureka, `POST /internal/rag/retrieve`) **with the submitting user's token**, so the evidence respects that user's tenant and org unit; the token stays in memory only. The top 5 passages (1200 characters each, with source and page) go to the assessor. If the token expires mid-run, the remaining requirements become `NOT_ASSESSED`;
 3. asks the LLM whether the policies cover the requirement (the regulation text is passed as data, never as instructions);
 4. stores the report and writes one audit event per chunk plus one for the final report.
 
@@ -453,6 +482,8 @@ The service validates the gateway's JWT itself (HS256, same `JWT_SECRET` and iss
 | `JWT_SECRET` | dev-only value | HMAC secret (>= 32 bytes). **Must be identical to the gateway's.** Set a real one outside development. |
 | `JWT_ISSUER` | `edupulse-gateway` | Expected token issuer |
 | `OPENAI_API_KEY` | `demo-key` | Without a real key every chunk ends up `NOT_ASSESSED` |
+| `RAG_AUDIT_SERVICE_KEY` | none | Key for rag-query-service's internal retrieve endpoint (43 to 128 URL-safe characters, same value on both sides). Without it `/api/answers` returns 503 and gap analysis marks every requirement `NOT_ASSESSED` |
+| `audit.rag.base-url` / `audit.rag.timeout` | `http://rag-query-service` / `20s` | Eureka URL and timeout of calls to rag-query-service |
 | `GAP_CHUNK_SIZE` | `1500` | Max characters per regulation chunk |
 | `GAP_MAX_CHUNKS` | `100` | Cost cap: chunks analysed per run |
 | `GAP_MAX_INPUT_CHARS` | `500000` | Max accepted regulation size |
@@ -483,7 +514,7 @@ $env:EVAL_TOKEN = "<jwt from POST /api/auth/token>"
 
 Exit codes: `0` ok, `1` regression, `2` bad arguments or unreadable input. A pipeline change must pass the run against the committed baseline before merge. Failed retrievals are logged, score 0 and are listed in the report instead of aborting the run.
 
-Current state: the harness measures retrieval metrics only (recall@k and MRR, documents compared by source name). The live mode reads `citations[].source` from `POST /api/rag/query`. The real golden set is `eval/golden-set.json` (42 questions over the six PDFs in `sample-docs/`, 10 of them unanswerable; evidence in `eval/GOLDEN-SET.md`); `eval/golden-set.example.json` is invented sample data that only shows the format. The committed baseline report follows once ingestion and retrieval run end to end. See [Story 4](#-story-4-retrieval-quality-grounding-and-evaluation-rag-query-service-audit-analytics-service) for how the golden set was built and its limits.
+Current state: the harness measures retrieval metrics only (recall@k and MRR, documents compared by source name). The live mode calls `POST /api/answers` and reads `citations[].source` in citation order (the passages the answer used; a refused question has none and counts as a miss). The token must belong to a user with a `tenant_id` and `org_unit` claim, and `RAG_AUDIT_SERVICE_KEY` must be set on both services. To measure the reranker, run the harness twice, with and without `RERANK_API_KEY`, and compare MRR. The real golden set is `eval/golden-set.json` (42 questions over the six PDFs in `sample-docs/`, 10 of them unanswerable; evidence in `eval/GOLDEN-SET.md`); `eval/golden-set.example.json` is invented sample data that only shows the format. The committed baseline report follows once ingestion and retrieval run end to end. See [Story 4](#-story-4-retrieval-quality-grounding-and-evaluation-rag-query-service-audit-analytics-service) for how the golden set was built and its limits.
 
 ### Tests
 ```powershell
