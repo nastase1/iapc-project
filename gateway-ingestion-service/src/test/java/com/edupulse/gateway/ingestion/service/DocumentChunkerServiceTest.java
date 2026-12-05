@@ -7,7 +7,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -88,7 +90,10 @@ class DocumentChunkerServiceTest {
 
         List<Document> chunks = chunkerService.chunk(parsedDoc, meta, 30, 5);
         assertThat(chunks.size()).isGreaterThanOrEqualTo(3);
-        assertThat(chunks.get(0).getId()).isEqualTo("doc-long:1.0:0");
-        assertThat(chunks.get(1).getId()).isEqualTo("doc-long:1.0:1");
+        String expectedUid0 = UUID.nameUUIDFromBytes("default-org:doc-long:1.0:0".getBytes(StandardCharsets.UTF_8)).toString();
+        String expectedUid1 = UUID.nameUUIDFromBytes("default-org:doc-long:1.0:1".getBytes(StandardCharsets.UTF_8)).toString();
+        assertThat(chunks.get(0).getId()).isEqualTo(expectedUid0);
+        assertThat(chunks.get(1).getId()).isEqualTo(expectedUid1);
+        assertThat(UUID.fromString(chunks.get(0).getId())).isNotNull();
     }
 }

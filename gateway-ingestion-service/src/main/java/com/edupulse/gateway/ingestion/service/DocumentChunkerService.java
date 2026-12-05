@@ -6,9 +6,11 @@ import com.edupulse.gateway.ingestion.model.ParsedDocument;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @Service
 public class DocumentChunkerService {
@@ -39,7 +41,8 @@ public class DocumentChunkerService {
                     continue;
                 }
                 Map<String, Object> metaMap = metadata.toMap(page.pageNumber(), chunkIndex);
-                String docUid = metadata.docId() + ":" + metadata.version() + ":" + chunkIndex;
+                String seed = metadata.tenantId() + ":" + metadata.docId() + ":" + metadata.version() + ":" + chunkIndex;
+                String docUid = UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString();
                 Document chunkDoc = new Document(docUid, slice, metaMap);
                 chunks.add(chunkDoc);
                 chunkIndex++;
