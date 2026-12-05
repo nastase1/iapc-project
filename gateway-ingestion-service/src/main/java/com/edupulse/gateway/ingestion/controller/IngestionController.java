@@ -1,7 +1,10 @@
 package com.edupulse.gateway.ingestion.controller;
 
+import com.edupulse.gateway.ingestion.model.BatchUrlIngestionRequest;
+import com.edupulse.gateway.ingestion.model.BatchUrlIngestionResponse;
 import com.edupulse.gateway.ingestion.model.IngestionResult;
 import com.edupulse.gateway.ingestion.service.IngestionService;
+import com.edupulse.gateway.ingestion.service.WebIngestionService;
 import com.edupulse.gateway.security.SecurityConfig;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -19,9 +22,11 @@ import java.util.Objects;
 public class IngestionController {
 
     private final IngestionService ingestionService;
+    private final WebIngestionService webIngestionService;
 
-    public IngestionController(IngestionService ingestionService) {
+    public IngestionController(IngestionService ingestionService, WebIngestionService webIngestionService) {
         this.ingestionService = ingestionService;
+        this.webIngestionService = webIngestionService;
     }
 
     @PostMapping("/upload")
@@ -29,6 +34,8 @@ public class IngestionController {
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "docId", required = false) String docId,
             @RequestParam(value = "version", defaultValue = "1.0") String version,
+            @RequestParam(value = "validFrom", required = false) String validFrom,
+            @RequestParam(value = "isLatest", defaultValue = "true") boolean isLatest,
             @RequestParam(value = "accessLevel", defaultValue = "PUBLIC") String accessLevel,
             @AuthenticationPrincipal Jwt jwt) throws IOException {
 
@@ -44,7 +51,7 @@ public class IngestionController {
         String contentType = file.getContentType();
 
         if (ingestionService.shouldProcessAsync(bytes.length)) {
-            ingestionService.ingestAsync(filename, bytes, contentType, docId, version, tenantId, orgUnit, accessLevel);
+            ingestionService.ingestAsync(filename, bytes, contentType, docId, version, validFrom, isLatest, tenantId, orgUnit, accessLevel);
             return ResponseEntity.accepted().body(Map.of(
                     "status", "ACCEPTED",
                     "fileName", filename,
@@ -56,7 +63,7 @@ public class IngestionController {
         }
 
         IngestionResult result = ingestionService.ingest(
-                filename, bytes, contentType, docId, version, tenantId, orgUnit, accessLevel
+                filename, bytes, contentType, docId, version, validFrom, isLatest, tenantId, orgUnit, accessLevel
         );
 
         if ("FAILED".equals(result.status())) {
@@ -77,5 +84,21 @@ public class IngestionController {
                 "checksum", Objects.requireNonNullElse(result.checksum(), ""),
                 "message", result.message()
         ));
+    }
+
+    @PostMapping("/fetch")
+    public ResponseEntity<BatchUrlIngestionResponse> fetchUrls(
+            @RequestBody BatchUrlIngestionRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+
+        String tenantId = (jwt != null)
+                ? Objects.requireNonNullElse(jwt.getClaimAsString(SecurityConfig.TENANT_CLAIM), "default-org")
+                : "default-org";
+        String orgUnit = (jwt != null)
+                ? Objects.requireNonNullElse(jwt.getClaimAsString(SecurityConfig.ORG_UNIT_CLAIM), "default")
+                : "default";
+
+        BatchUrlIngestionResponse response = webIngestionService.ingestBatch(request, tenantId, orgUnit);
+        return ResponseEntity.ok(response);
     }
 }

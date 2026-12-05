@@ -146,4 +146,55 @@ class IngestionServiceTest {
         assertThat(result.status()).isEqualTo("FAILED");
         assertThat(result.message()).contains("Database connection timeout");
     }
+
+    @Test
+    void ingestsTwoVersionsAndDemotesPreviousVersionToIsLatestFalse() {
+        // Version 1.0
+        when(jdbcTemplate.query(anyString(), any(RowMapper.class), any(), any(), any()))
+                .thenReturn(Collections.emptyList());
+
+        byte[] contentV1 = "Versiunea 1.0 a documentului de conformitate.".getBytes(StandardCharsets.UTF_8);
+        IngestionResult resultV1 = ingestionService.ingest(
+                "compliance.pdf",
+                contentV1,
+                "application/pdf",
+                "doc-comp-01",
+                "1.0",
+                "2026-01-01T00:00:00Z",
+                true,
+                "tenant-xyz",
+                "legal",
+                "PUBLIC"
+        );
+
+        assertThat(resultV1.status()).isEqualTo("SUCCESS");
+        assertThat(resultV1.version()).isEqualTo("1.0");
+
+        // Version 2.0 (New version arrives with updated content)
+        byte[] contentV2 = "Versiunea 2.0 a documentului de conformitate revizuit.".getBytes(StandardCharsets.UTF_8);
+        IngestionResult resultV2 = ingestionService.ingest(
+                "compliance.pdf",
+                contentV2,
+                "application/pdf",
+                "doc-comp-01",
+                "2.0",
+                "2026-12-05T12:00:00Z",
+                true,
+                "tenant-xyz",
+                "legal",
+                "PUBLIC"
+        );
+
+        assertThat(resultV2.status()).isEqualTo("SUCCESS");
+        assertThat(resultV2.version()).isEqualTo("2.0");
+
+        // Verify that demotePreviousVersions was triggered for previous versions of doc-comp-01 in tenant-xyz
+        verify(jdbcTemplate, atLeastOnce()).update(
+                contains("is_latest"),
+                eq("doc-comp-01"),
+                eq("tenant-xyz"),
+                eq("2.0")
+        );
+        verify(vectorStore, times(2)).accept(anyList());
+    }
 }
