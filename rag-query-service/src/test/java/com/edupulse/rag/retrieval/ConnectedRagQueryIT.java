@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.hamcrest.Matchers.aMapWithSize;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,9 +45,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.ai.openai.api-key=fixture-only",
         "JWT_SECRET=" + RetrievalTestIdentity.TEST_KEY,
         "JWT_ISSUER=edupulse-gateway",
+        "rag.internal-retrieval.enabled=true",
+        "RAG_AUDIT_SERVICE_KEY=" + ConnectedRagQueryIT.AUDIT_KEY,
         "eureka.client.enabled=false"
 })
 class ConnectedRagQueryIT {
+    static final String AUDIT_KEY = "fixture-audit-service-key-not-for-deployments-000";
     @Autowired
     private WebApplicationContext context;
     @Autowired
@@ -109,6 +113,27 @@ class ConnectedRagQueryIT {
                         .andExpect(jsonPath("$.tenantId").value("unknown"))
                         .andExpect(jsonPath("$.answer").value(containsString("No matching documents")))
                         .andExpect(jsonPath("$.citations").isEmpty());
+
+                String filters = """
+                        {"query":"fixture query","filters":{"or":[{"source":"no-match.pdf"},
+                         {"doc_id":"policy","source":"fixture.pdf","page":4,"is_latest":true,
+                          "version":"1.0","valid_from":"2025-02-02T03:04:05+02:00"}]}}
+                        """;
+                mvc.perform(post("/internal/rag/retrieve")
+                                .header("X-Audit-Service-Key", AUDIT_KEY)
+                                .header("Authorization", bearer("school-a", "compliance"))
+                                .header("X-Tenant-Id", "school-b").header("X-Org-Unit", "finance")
+                                .contentType(MediaType.APPLICATION_JSON).content(filters))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.candidates[*].chunkIndex").value(contains(0, 1, 2)))
+                        .andExpect(jsonPath("$.candidates[0].text").value("best allowed"))
+                        .andExpect(jsonPath("$.partial").value(false));
+                mvc.perform(post("/internal/rag/retrieve")
+                                .header("X-Audit-Service-Key", AUDIT_KEY)
+                                .header("Authorization", bearer("school-b", "compliance"))
+                                .contentType(MediaType.APPLICATION_JSON).content(filters))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.candidates[*].chunkIndex").value(contains(10)));
             } catch (Exception ex) {
                 throw new IllegalStateException("Connected HTTP test failed.", ex);
             }

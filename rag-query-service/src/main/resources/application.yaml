@@ -39,6 +39,8 @@ management:
         include: health,info
 
 rag:
+  internal-retrieval:
+    enabled: ${RAG_INTERNAL_RETRIEVAL_ENABLED:false}
   logging:
     synthetic-query: ""
 

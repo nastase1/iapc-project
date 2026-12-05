@@ -114,7 +114,7 @@ public class ComplianceRagController {
                 List.of(Map.of("source", "FERPA_Policy.pdf", "page", 4, "snippet", "Student record data privacy..."))));
     }
 
-    private static String bearerToken(HttpServletRequest request) {
+    static String bearerToken(HttpServletRequest request) {
         var headers = request.getHeaders(HttpHeaders.AUTHORIZATION);
         if (!headers.hasMoreElements()) {
             return null;
