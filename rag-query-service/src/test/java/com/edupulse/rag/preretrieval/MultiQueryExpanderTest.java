@@ -25,7 +25,13 @@ class MultiQueryExpanderTest {
                     alternatives.get(3), "Who is allowed to see student records?");
         });
         assertEquals(List.of(question, alternatives.get(0), alternatives.get(1),
-                alternatives.get(2), alternatives.get(3)), expander.expand(question));
+                alternatives.get(2)), expander.expand(question));
+    }
+
+    @Test
+    void acceptsAConfiguredVariantCount() {
+        var expander = new MultiQueryExpander(input -> List.of("first", "second", "third", "fourth"), 4);
+        assertEquals(List.of("original", "first", "second", "third", "fourth"), expander.expand("original"));
     }
 
     @Test

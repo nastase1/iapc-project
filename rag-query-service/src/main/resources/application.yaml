@@ -7,6 +7,11 @@ spring:
   application:
     name: rag-query-service
   ai:
+    chat:
+      observations:
+        log-prompt: false
+        log-completion: false
+        include-error-logging: false
     model:
       audio:
         speech: none
@@ -63,13 +68,15 @@ spring:
       query-timeout: 5s
   ai:
     model:
-      chat: none
+      chat: openai
       embedding: openai
     openai:
       api-key: ${OPENAI_API_KEY}
       chat:
+        max-retries: 0
+        timeout: ${rag.expansion.timeout:3s}
         options:
-          model: gpt-4o
+          model: gpt-5.4-mini
       embedding:
         options:
           model: text-embedding-3-small

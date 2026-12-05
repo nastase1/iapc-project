@@ -23,6 +23,24 @@ The adapter binds public filters and verified scope together before the SQL limi
 
 The current query favors deterministic ranking within the authorized set. It may sort matching rows instead of using HNSW.
 
+### Multi-query expansion and request limits
+
+Connected mode uses Spring AI's OpenAI chat model to rephrase the normalized, acronym-expanded question once. The original stays first in `searchQueries`. Alternatives retain the question's language and are deduplicated against the original and each other. When the model cannot supply the requested number of usable alternatives, or a call fails, times out, or exceeds a limit, retrieval runs with the original expanded question alone. The RRF algorithm is unchanged.
+
+| Spring property | Default |
+| --- | --- |
+| `rag.expansion.variants` | `3` alternatives, allowed range 1–8 |
+| `rag.expansion.timeout` | `3s` for expansion |
+| `rag.expansion.max-input-tokens` | `4096`, checked against a conservative UTF-8 message estimate with framing allowance and again against reported usage |
+| `rag.expansion.max-output-tokens` | `256`, sent to OpenAI as the completion cap |
+| `rag.expansion.max-cost-usd` | `0.005` estimated maximum per expansion request |
+| `rag.expansion.input-usd-per-million`, `rag.expansion.output-usd-per-million` | `0.75` and `4.50`, assumed uncached USD rates for the default model |
+| `spring.ai.openai.chat.options.model` | `gpt-5.4-mini` |
+
+Use the connected profile's existing `OPENAI_API_KEY` for both chat and embeddings. Set `SPRING_AI_MODEL_CHAT=none` to skip model expansion while retaining connected retrieval. If changing models, set the corresponding prices explicitly. The estimate checks input plus the maximum completion before sending a request. Responses with missing usage or reported usage above the limits are discarded. The cap estimates the cost of one expansion call using configured rates. It excludes retrieval embeddings and cannot undo provider charges for work already started before timeout or rejection. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+
+The expansion worker pool bounds in-flight calls and the SDK has retries disabled. At DEBUG, expansion logs include measured latency, outcome, and reported input/output counts and estimated cost when available. They omit query text, generated alternatives, credentials, JWTs, and provider error bodies. Only the expanded question is sent to the model as user content.
+
 ### Connected HTTP response
 
 In Postman, send `POST /api/rag/query` with the bearer header, `Content-Type: application/json`, and a body such as `{"query":"Explain GDPR","filters":{"page":4}}`.
@@ -54,3 +72,9 @@ mvn -pl rag-query-service "-Dtest=PgVectorRankedChunkRetrieverIT,ConnectedRagQue
 ```
 
 The integration tests query actual pgvector in read-only transactions with fixed embeddings. They check ranking, typed metadata, time-zone-equivalent timestamps, access scope, and the connected MVC endpoint with a signed JWT.
+
+### Recall@k baseline and live demo
+
+`MultiQueryRetrievalTest` uses the question “Who may access student records?” and marks two fixture documents as relevant. At k=2, the single-query ranking finds one of two relevant documents (**0.50**, one retrieval call). Three controlled alternatives plus the original find both after RRF (**1.00**, four retrieval calls). Both variant generation and rankings are controlled fixtures. The connected pgvector test additionally uses a mocked chat response and fixed embeddings against a real database.
+
+For a live smoke test, use connected mode with working OpenAI credentials, a gateway-issued JWT, and a non-sensitive question. Check that the original plus three distinct alternatives appear in `searchQueries` and that the configured DEBUG logs contain latency and token counts. Live variant quality, latency, charges, and recall have not been measured. A live Recall@k comparison requires labeled documents and access to ranked chunk identities. The current public endpoint keeps those identities internal and returns empty citations.

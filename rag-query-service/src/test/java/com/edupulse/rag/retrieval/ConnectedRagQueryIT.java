@@ -1,13 +1,17 @@
 package com.edupulse.rag.retrieval;
 
-import com.edupulse.rag.preretrieval.MultiQueryExpander;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.context.ActiveProfiles;
@@ -23,6 +27,7 @@ import java.util.List;
 import static org.hamcrest.Matchers.aMapWithSize;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -48,12 +53,18 @@ class ConnectedRagQueryIT {
     private DataSource dataSource;
     @MockitoBean
     private EmbeddingModel embeddings;
+    @MockitoBean
+    private ChatModel chatModel;
 
     @Test
     void routesVerifiedHttpRequestsToRealPgvectorAndKeepsEvidenceInternal() {
         float[] vector = new float[1536];
         vector[0] = 1;
         when(embeddings.embed(anyString())).thenReturn(vector);
+        when(chatModel.call(any(Prompt.class))).thenReturn(new ChatResponse(
+                List.of(new Generation(new AssistantMessage("""
+                        {"alternatives":["find fixture","locate fixture","search fixture records"]}
+                        """))), ChatResponseMetadata.builder().usage(new DefaultUsage(115, 25)).build()));
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
         var manager = new DataSourceTransactionManager(dataSource);
         manager.setEnforceReadOnly(true);
@@ -98,11 +109,4 @@ class ConnectedRagQueryIT {
                 "edupulse-gateway", Instant.now().plusSeconds(120));
     }
 
-    @TestConfiguration(proxyBeanMethods = false)
-    static class ExpansionFixture {
-        @Bean
-        MultiQueryExpander.AlternativesProvider alternativesProvider() {
-            return question -> List.of("find fixture", "locate fixture", "search fixture records");
-        }
-    }
 }
