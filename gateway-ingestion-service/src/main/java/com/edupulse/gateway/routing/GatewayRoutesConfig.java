@@ -49,7 +49,8 @@ public class GatewayRoutesConfig {
     RouterFunction<ServerResponse> auditAnalyticsRoute() {
         return route(AUDIT_ANALYTICS_SERVICE)
                 .route(RequestPredicates.path("/api/gap-analysis/**")
-                        .or(RequestPredicates.path("/api/audit/**")), http())
+                        .or(RequestPredicates.path("/api/audit/**"))
+                        .or(RequestPredicates.path("/api/answers/**")), http())
                 .before(GatewayRoutesConfig::propagateIdentity)
                 .filter(lb(AUDIT_ANALYTICS_SERVICE))
                 .build();

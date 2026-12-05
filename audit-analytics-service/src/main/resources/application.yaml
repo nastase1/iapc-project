@@ -7,9 +7,9 @@ spring:
   application:
     name: audit-analytics-service
   datasource:
-    url: jdbc:postgresql://localhost:5434/edupulse_db
-    username: postgres
-    password: postgres
+    url: ${DB_URL:jdbc:postgresql://localhost:5434/edupulse_db}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:}   # no default: set DB_PASSWORD in the environment
     driver-class-name: org.postgresql.Driver
   sql:
     init:
@@ -39,6 +39,10 @@ audit:
     queue-capacity: ${GAP_QUEUE_CAPACITY:20}  # in asteptare; peste limita => 429
 
   # Story 4: retrieval quality and grounding
+  rag:
+    base-url: http://rag-query-service
+    service-key: ${RAG_AUDIT_SERVICE_KEY:}   # never commit; empty = /api/answers answers 503
+    timeout: 20s
   rerank:
     enabled: true
     url: https://api.cohere.com/v2/rerank
@@ -57,7 +61,7 @@ audit:
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8080/eureka/
+      defaultZone: ${EUREKA_URL:http://localhost:8080/eureka/}
   instance:
     prefer-ip-address: true
 

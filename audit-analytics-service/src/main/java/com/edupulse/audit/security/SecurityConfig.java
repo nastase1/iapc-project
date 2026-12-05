@@ -54,6 +54,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/audit/events").hasAnyRole(ADMIN, COMPLIANCE_OFFICER)
                         .requestMatchers("/api/audit/**").hasRole(ADMIN)
                         .requestMatchers("/api/gap-analysis/**").hasAnyRole(ADMIN, COMPLIANCE_OFFICER)
+                        .requestMatchers("/api/answers/**").hasAnyRole(ADMIN, COMPLIANCE_OFFICER)
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))

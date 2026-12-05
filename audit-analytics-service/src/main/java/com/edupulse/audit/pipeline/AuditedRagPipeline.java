@@ -5,6 +5,7 @@ import com.edupulse.audit.audit.AuditService;
 import com.edupulse.audit.grounding.ContextFormatter;
 import com.edupulse.audit.grounding.GroundedAnswer;
 import com.edupulse.audit.grounding.GroundedAnswerService;
+import com.edupulse.audit.postretrieval.RetrievalScope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,7 +20,7 @@ import java.util.List;
  *     was ungrounded); the context field shows what the model saw, empty if no model call was made.</li>
  *     <li>{@value #FAILED}: the pipeline threw; the event is written and the exception is rethrown.</li>
  * </ul>
- * An audit write failure is logged at ERROR and never fails the query. The tenant comes from the caller (the
+ * An audit write failure is logged at ERROR and never fails the query. The tenant and scope come from the caller (the
  * validated JWT), never from the request body.
  */
 public class AuditedRagPipeline {
@@ -38,11 +39,12 @@ public class AuditedRagPipeline {
         this.auditService = auditService;
     }
 
-    public GroundedAnswer answer(String question, String tenantId, String userId, List<RetrievedChunk> retrieved) {
+    public GroundedAnswer answer(String question, RetrievalScope scope, String userId, List<RetrievedChunk> retrieved) {
+        String tenantId = scope.tenantId();
         long start = System.nanoTime();
         GroundedAnswerService.Result result;
         try {
-            result = pipeline.run(question, tenantId, retrieved);
+            result = pipeline.run(question, scope, retrieved);
         } catch (RuntimeException e) {
             audit(tenantId, userId, FAILED, question, "", e.getClass().getSimpleName(), elapsedMs(start));
             throw e;

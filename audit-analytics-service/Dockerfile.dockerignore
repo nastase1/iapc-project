@@ -1,0 +1,7 @@
+**
+!pom.xml
+!audit-analytics-service/
+audit-analytics-service/**
+!audit-analytics-service/pom.xml
+!audit-analytics-service/src/
+!audit-analytics-service/src/**

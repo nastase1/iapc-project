@@ -51,6 +51,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/rag/**").hasAnyRole(ADMIN, COMPLIANCE_OFFICER)
                         // Microserviciul 3 - Gap Analysis & Audit Trail
                         .requestMatchers("/api/gap-analysis/**").hasAnyRole(ADMIN, COMPLIANCE_OFFICER)
+                        .requestMatchers("/api/answers/**").hasAnyRole(ADMIN, COMPLIANCE_OFFICER)
                         .requestMatchers("/api/audit/**").hasRole(ADMIN)
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2

@@ -13,9 +13,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Evaluates the live system: {@code POST /api/rag/query} through the gateway, reading the
- * {@code citations[].source} values in the order returned.
- * TODO: switch to the retrieved-chunk list once rag-query-service exposes it (S3/S4 pipeline).
+ * Evaluates the live system end to end: {@code POST /api/answers} through the gateway (retrieval, rerank, stitching,
+ * grounding), reading the {@code citations[].source} values in citation order. A refused question has no citations
+ * and therefore counts as a miss. The citations are the passages the answer actually used, so the metrics measure
+ * what a user would be shown, not the raw candidate list; {@code k} only trims the list on this side.
  */
 public class HttpRagRetriever implements Retriever {
 
@@ -25,7 +26,7 @@ public class HttpRagRetriever implements Retriever {
     private final String bearerToken;
 
     public HttpRagRetriever(String baseUrl, String bearerToken) {
-        this.endpoint = URI.create(baseUrl.replaceAll("/+$", "") + "/api/rag/query");
+        this.endpoint = URI.create(baseUrl.replaceAll("/+$", "") + "/api/answers");
         this.bearerToken = bearerToken;
     }
 
@@ -34,7 +35,7 @@ public class HttpRagRetriever implements Retriever {
         HttpRequest.Builder request = HttpRequest.newBuilder(endpoint)
                 .timeout(Duration.ofSeconds(60))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(Map.of("query", question, "k", k))));
+                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(Map.of("query", question))));
         if (bearerToken != null && !bearerToken.isBlank()) {
             request.header("Authorization", "Bearer " + bearerToken);
         }
@@ -49,6 +50,6 @@ public class HttpRagRetriever implements Retriever {
                 sources.add(source);
             }
         }
-        return sources;
+        return sources.size() > k ? List.copyOf(sources.subList(0, k)) : sources;
     }
 }

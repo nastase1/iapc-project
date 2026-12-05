@@ -3,7 +3,7 @@ package com.edupulse.audit.postretrieval;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** Creates the tenant-scoped neighbor lookup for one request. */
+/** Creates the scope-restricted neighbor lookup for one request. */
 @Component
 public class ChunkNeighborLookupFactory {
 
@@ -13,7 +13,7 @@ public class ChunkNeighborLookupFactory {
         this.jdbc = jdbc;
     }
 
-    public ChunkNeighborLookup forTenant(String tenantId) {
-        return new JdbcChunkNeighborLookup(jdbc, tenantId);
+    public ChunkNeighborLookup forScope(RetrievalScope scope) {
+        return new JdbcChunkNeighborLookup(jdbc, scope);
     }
 }

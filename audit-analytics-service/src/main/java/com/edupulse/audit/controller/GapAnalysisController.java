@@ -12,6 +12,8 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -43,9 +45,11 @@ public class GapAnalysisController {
     @PostMapping("/run")
     public ResponseEntity<GapReport> run(@Valid @RequestBody RunRequest request,
                                          @RequestHeader(value = "X-Tenant-Id", defaultValue = "default-org") String tenantId,
-                                         @RequestHeader(value = "X-User-Id", required = false) String userId) {
+                                         @RequestHeader(value = "X-User-Id", required = false) String userId,
+                                         @AuthenticationPrincipal Jwt jwt) {
         try {
-            GapReport pending = service.submit(tenantId, userId, request.targetFramework(), request.regulationText());
+            GapReport pending = service.submit(tenantId, userId, jwt.getTokenValue(),
+                    request.targetFramework(), request.regulationText());
             return ResponseEntity.status(HttpStatus.ACCEPTED)
                     .header(HttpHeaders.LOCATION, "/api/gap-analysis/reports/" + pending.id())
                     .body(pending);

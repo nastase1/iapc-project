@@ -5,6 +5,7 @@ import com.edupulse.audit.grounding.GroundedAnswerService;
 import com.edupulse.audit.grounding.GroundingProperties;
 import com.edupulse.audit.postretrieval.Chunk;
 import com.edupulse.audit.postretrieval.ChunkNeighborLookup;
+import com.edupulse.audit.postretrieval.RetrievalScope;
 import com.edupulse.audit.rerank.RerankScorer;
 import com.edupulse.audit.rerank.RerankingService;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,10 @@ class RagPipelineTest {
     private final List<String> lookupTenants = new ArrayList<>();
     private String prompt;
 
+    private static RetrievalScope scope(String tenant) {
+        return RetrievalScope.forUser(tenant, "finance");
+    }
+
     private static Chunk chunk(int index, String text) {
         return new Chunk("gdpr", "1", index, "gdpr.pdf", 10 + index, text);
     }
@@ -34,8 +39,8 @@ class RagPipelineTest {
                 ? Optional.of(chunk(3, "Neighbor text before the hit.")) : Optional.empty();
         return new RagPipeline(
                 new RerankingService(scorer, 20, 5),
-                tenant -> {
-                    lookupTenants.add(tenant);
+                scope -> {
+                    lookupTenants.add(scope.tenantId());
                     return db;
                 },
                 new GroundedAnswerService((system, user) -> {
@@ -61,7 +66,7 @@ class RagPipelineTest {
         var pipeline = pipeline(countingScorer(List.of(new RerankScorer.Score(1, 0.9), new RerankScorer.Score(0, 0.2))),
                 "Within 72 hours [1].");
 
-        GroundedAnswer answer = pipeline.answer("How fast must a breach be reported?", "tenant-a", retrieved);
+        GroundedAnswer answer = pipeline.answer("How fast must a breach be reported?", scope("tenant-a"), retrieved);
 
         assertThat(answer.refused()).isFalse();
         assertThat(answer.citations()).hasSize(1);
@@ -78,7 +83,7 @@ class RagPipelineTest {
         var retrieved = List.of(new RetrievedChunk(chunk(1, "text"), 0.10), new RetrievedChunk(chunk(2, "text"), 0.05));
 
         GroundedAnswer answer = pipeline(countingScorer(List.of()), "never [1]").answer("What is the capital of France?",
-                "t", retrieved);
+                scope("t"), retrieved);
 
         assertThat(answer.refused()).isTrue();
         assertThat(rerankCalls.get()).isZero();
@@ -88,7 +93,7 @@ class RagPipelineTest {
 
     @Test
     void emptyRetrievalIsRefused() {
-        assertThat(pipeline(countingScorer(List.of()), "x [1]").answer("q", "t", List.of()).refused()).isTrue();
+        assertThat(pipeline(countingScorer(List.of()), "x [1]").answer("q", scope("t"), List.of()).refused()).isTrue();
         assertThat(llmCalls.get()).isZero();
     }
 
@@ -99,7 +104,7 @@ class RagPipelineTest {
         };
         var retrieved = List.of(new RetrievedChunk(chunk(4, "The controller shall notify within 72 hours."), 0.70));
 
-        GroundedAnswer answer = pipeline(broken, "72 hours [1]").answer("q", "t", retrieved);
+        GroundedAnswer answer = pipeline(broken, "72 hours [1]").answer("q", scope("t"), retrieved);
 
         assertThat(answer.refused()).isFalse();
         assertThat(prompt).contains("72 hours");
@@ -114,7 +119,7 @@ class RagPipelineTest {
         };
         var retrieved = List.of(new RetrievedChunk(chunk(4, "good"), 0.70), new RetrievedChunk(chunk(5, "noise"), 0.10));
 
-        pipeline(scorer, "good [1]").answer("q", "t", retrieved);
+        pipeline(scorer, "good [1]").answer("q", scope("t"), retrieved);
 
         assertThat(sent).containsExactly(1);
         assertThat(prompt).doesNotContain("noise");
