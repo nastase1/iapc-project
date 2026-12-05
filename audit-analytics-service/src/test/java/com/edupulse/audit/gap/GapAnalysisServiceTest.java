@@ -2,13 +2,15 @@ package com.edupulse.audit.gap;
 
 import com.edupulse.audit.audit.AuditEventRequest;
 import com.edupulse.audit.audit.AuditService;
+import com.edupulse.audit.client.RagCandidate;
 import com.edupulse.audit.client.RagQueryClient;
+import com.edupulse.audit.client.RagRetrieval;
+import com.edupulse.audit.client.RagRetrievalException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -39,9 +41,8 @@ class GapAnalysisServiceTest {
         rag = mock(RagQueryClient.class);
         audit = mock(AuditService.class);
         repository = mock(GapReportRepository.class);
-        when(rag.query(anyString(), anyString())).thenReturn(Map.of(
-                "answer", "We keep records.",
-                "citations", List.of(Map.of("source", "policy.pdf", "page", 4, "snippet", "Records kept 1 year"))));
+        when(rag.retrieve(anyString(), anyString())).thenReturn(new RagRetrieval(List.of(
+                new RagCandidate("d1", "1", 0, "policy.pdf", 4, "Records kept 1 year", 0.8)), false));
     }
 
     private GapAnalysisService service(GapAssessor assessor, int maxChunks, Executor executor) {
@@ -51,7 +52,7 @@ class GapAnalysisServiceTest {
 
     /** Ruleaza analiza sincron si intoarce raportul scris in repository. */
     private GapReport analyze(GapAssessor assessor, int maxChunks) {
-        service(assessor, maxChunks, Runnable::run).process(UUID.randomUUID(), "t1", "u1", "SOX", REGULATION);
+        service(assessor, maxChunks, Runnable::run).process(UUID.randomUUID(), "t1", "u1", "jwt", "SOX", REGULATION);
         ArgumentCaptor<GapReport> captor = ArgumentCaptor.forClass(GapReport.class);
         verify(repository).complete(captor.capture());
         return captor.getValue();
@@ -98,7 +99,7 @@ class GapAnalysisServiceTest {
 
     @Test
     void ragFailureDoesNotStopTheBatch() {
-        when(rag.query(anyString(), anyString())).thenThrow(new IllegalStateException("rag down"));
+        when(rag.retrieve(anyString(), anyString())).thenThrow(new IllegalStateException("rag down"));
         GapAssessor assessor = mock(GapAssessor.class);
 
         GapReport report = analyze(assessor, 10);
@@ -116,7 +117,7 @@ class GapAnalysisServiceTest {
         assertEquals("PARTIAL", report.status());
         assertEquals(2, report.totalChunks());
         assertEquals(1, report.analyzedChunks());
-        verify(rag, times(1)).query(anyString(), anyString());
+        verify(rag, times(1)).retrieve(anyString(), anyString());
     }
 
     @Test
@@ -155,7 +156,7 @@ class GapAnalysisServiceTest {
         GapAssessor assessor = (req, ctx) -> new Assessment(true, "LOW", "ok", "");
         UUID id = UUID.randomUUID();
 
-        assertDoesNotThrow(() -> service(assessor, 10, Runnable::run).process(id, "t1", "u1", "SOX", REGULATION));
+        assertDoesNotThrow(() -> service(assessor, 10, Runnable::run).process(id, "t1", "u1", "jwt", "SOX", REGULATION));
 
         verify(repository).markFailed(id);
     }
@@ -165,7 +166,7 @@ class GapAnalysisServiceTest {
         Executor deferred = mock(Executor.class);
         GapAssessor assessor = mock(GapAssessor.class);
 
-        GapReport report = service(assessor, 10, deferred).submit("t1", "u1", "SOX", REGULATION);
+        GapReport report = service(assessor, 10, deferred).submit("t1", "u1", "jwt", "SOX", REGULATION);
 
         assertEquals("PENDING", report.status());
         verify(repository).createPending(report.id(), "t1", "SOX");
@@ -181,7 +182,7 @@ class GapAnalysisServiceTest {
         GapAssessor assessor = mock(GapAssessor.class);
 
         assertThrows(AnalysisQueueFullException.class,
-                () -> service(assessor, 10, full).submit("t1", "u1", "SOX", REGULATION));
+                () -> service(assessor, 10, full).submit("t1", "u1", "jwt", "SOX", REGULATION));
 
         verify(repository).delete(any());
     }
@@ -191,7 +192,7 @@ class GapAnalysisServiceTest {
         GapAssessor assessor = mock(GapAssessor.class);
 
         assertThrows(IllegalArgumentException.class,
-                () -> service(assessor, 10, Runnable::run).submit("t1", "u1", "SOX", "x".repeat(10_001)));
+                () -> service(assessor, 10, Runnable::run).submit("t1", "u1", "jwt", "SOX", "x".repeat(10_001)));
 
         verify(repository, never()).createPending(any(), anyString(), anyString());
     }
@@ -205,7 +206,45 @@ class GapAnalysisServiceTest {
 
     @Test
     void flattenHandlesNullAndMissingFields() {
-        assertEquals("", GapAnalysisService.flatten(null));
-        assertEquals("hi", GapAnalysisService.flatten(Map.of("answer", "hi")));
+        assertEquals("", GapAnalysisService.formatContext(null));
+        assertEquals("", GapAnalysisService.formatContext(new RagRetrieval(null, false)));
+        var bad = new RagCandidate("", "1", 0, "x.pdf", 1, "dropped", 0.9);
+        var noPage = new RagCandidate("d", "1", 0, "x.pdf", null, "kept", 0.9);
+        assertEquals("[x.pdf] kept", GapAnalysisService.formatContext(new RagRetrieval(List.of(bad, noPage), false)));
+    }
+
+    @Test
+    void contextIsLimitedToTheTopPassagesAndEachPassageIsCapped() {
+        var many = new java.util.ArrayList<RagCandidate>();
+        for (int i = 0; i < 8; i++) {
+            many.add(new RagCandidate("d" + i, "1", i, "s" + i + ".pdf", 1, "x".repeat(5000), 0.9));
+        }
+
+        String context = GapAnalysisService.formatContext(new RagRetrieval(many, false));
+
+        assertEquals(GapAnalysisService.CONTEXT_PASSAGES, context.lines().count());
+        assertTrue(context.contains("s0.pdf") && !context.contains("s5.pdf"));
+        assertTrue(context.length() < GapAnalysisService.CONTEXT_PASSAGES * (GapAnalysisService.MAX_PASSAGE_CHARS + 30));
+    }
+
+    @Test
+    void theUserTokenIsForwardedToRetrieval() {
+        analyze((req, ctx) -> new Assessment(true, "LOW", "ok", ""), 10);
+
+        verify(rag, times(2)).retrieve(anyString(), eq("jwt"));
+    }
+
+    @Test
+    void aRejectedTokenStopsRetrievalAndMarksTheRestNotAssessed() {
+        when(rag.retrieve(anyString(), anyString())).thenThrow(
+                new RagRetrievalException(RagRetrievalException.Reason.INVALID_TOKEN, "expired"));
+        GapAssessor assessor = mock(GapAssessor.class);
+
+        GapReport report = analyze(assessor, 10);
+
+        assertEquals("PARTIAL", report.status());
+        assertEquals(2, report.failedChunks());
+        verify(rag, times(1)).retrieve(anyString(), anyString());
+        verifyNoInteractions(assessor);
     }
 }

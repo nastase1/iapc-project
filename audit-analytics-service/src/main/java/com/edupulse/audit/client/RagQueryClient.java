@@ -3,7 +3,6 @@ package com.edupulse.audit.client;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
-import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -14,11 +13,8 @@ import org.springframework.web.client.RestClientException;
 import java.util.Map;
 
 /**
- * Client catre {@code rag-query-service} (Microserviciul 2).
- * <ul>
- *   <li>{@link #query} - endpoint-ul public, folosit (inca) de Gap Analysis;</li>
- *   <li>{@link #retrieve} - endpoint-ul intern de retrieval, apelat cu JWT-ul utilizatorului si cu cheia de serviciu.</li>
- * </ul>
+ * Client catre {@code rag-query-service} (Microserviciul 2): endpoint-ul intern de retrieval, apelat cu
+ * JWT-ul utilizatorului si cu cheia de serviciu. Folosit de {@code /api/answers} si de Gap Analysis.
  */
 @Component
 public class RagQueryClient {
@@ -41,16 +37,6 @@ public class RagQueryClient {
     RagQueryClient(RestClient restClient, RagClientProperties properties) {
         this.restClient = restClient;
         this.properties = properties;
-    }
-
-    public Map<String, Object> query(String question, String tenantId) {
-        return restClient.post()
-                .uri("/api/rag/query")
-                .header("X-Tenant-Id", tenantId)
-                .body(Map.of("query", question))
-                .retrieve()
-                .body(new ParameterizedTypeReference<>() {
-                });
     }
 
     /**
