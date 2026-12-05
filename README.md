@@ -145,6 +145,110 @@ All client calls go through `http://localhost:8080`.
 
 ---
 
+
+## Safe metadata filtering (S3 T1, `rag-query-service`)
+
+`POST /api/rag/query` accepts an optional `filters` JSON object. Every supplied field is an equality condition, and all conditions are combined with **AND**. An omitted or empty object yields `"appliedFilters": {}`.
+
+| Filter | JSON type and allowed values |
+| --- | --- |
+| `doc_id`, `source`, `version` | Nonblank string |
+| `page` | Integer from 1 to 2,147,483,647 |
+| `is_latest` | Boolean |
+| `valid_from` | ISO-8601 timestamp string with a UTC offset, such as `2026-11-25T09:00:00Z` |
+
+The endpoint accepts up to six fields and limits each string to 256 UTF-16 code units. Nulls, blank strings, incorrect JSON types, nested objects, arrays, and unknown fields return HTTP 400. The allowlist excludes `tenant_id`, `org_unit`, and `access_level`. Tenant and access constraints belong to the retrieval security context. AND is the only supported grouping.
+
+In Postman, send a POST to `http://localhost:8081/api/rag/query` with **Body → raw → JSON** while the RAG service is running locally.
+
+```json
+{
+  "query": "What does the regulation say about exams?",
+  "filters": {
+    "source": "regulation.pdf",
+    "version": "2.0",
+    "is_latest": true
+  }
+}
+```
+
+The expected HTTP 200 response uses the default tenant for a direct local request without an `X-Tenant-Id` header. The service validates and prepares the filters. Applying them to pgvector and enforcing tenant and access restrictions during retrieval are future integration work. The answer and citations still come from the demo response. Timestamps in `appliedFilters` are formatted from the parsed value.
+
+```json
+{
+  "query": "What does the regulation say about exams",
+  "expandedQuery": "What does the regulation say about exams",
+  "tenantId": "default-org",
+  "answer": "Sample compliance response with citation.",
+  "citations": [
+    {"source": "FERPA_Policy.pdf", "page": 4, "snippet": "Student record data privacy..."}
+  ],
+  "appliedFilters": {"source": "regulation.pdf", "version": "2.0", "is_latest": true}
+}
+```
+
+This invalid request sends a string where the endpoint expects an integer.
+
+```json
+{"query": "What does the regulation say about exams?", "filters": {"page": "4"}}
+```
+
+The endpoint returns HTTP 400 with this body.
+
+```json
+{"error": "invalid_filters", "message": "page must be an integer from 1 to 2147483647."}
+```
+
+## Query normalization (S3 T2, `rag-query-service`)
+
+`POST /api/rag/query` returns the normalized text in `query`. The response also includes the tenant and the demo answer and citations. The service uses the `X-Tenant-Id` header or defaults to `default-org` when called directly without it.
+
+`QueryNormalizer` collapses Unicode whitespace to single spaces, removes trailing question marks (including runs separated by spaces), and strips consecutive leading `te rog`, `vă rog`, `va rog`, and `please` prefixes. It recognizes the prefixes regardless of case and accepts an optional comma or colon after each prefix. The rest of the text keeps its case, diacritics, acronyms, and punctuation. An omitted, null, empty, or whitespace-only query becomes an empty string. Reapplying normalization yields the same text.
+
+The original query is logged only at `TRACE` for `com.edupulse.rag.controller.ComplianceRagController`, with control characters escaped. To inspect the original text locally, set `--logging.level.com.edupulse.rag.controller.ComplianceRagController=TRACE` when starting the service and use a sample without personal data.
+
+### Postman example
+
+1. Use `POST http://localhost:8080/api/auth/token` to get an access token with the local credentials from **Quick Test** below.
+2. Send `POST http://localhost:8080/api/rag/query`. In **Authorization**, select **Bearer Token** and paste the access token. In **Body**, select **raw** and **JSON**, then enter the following.
+
+```json
+{"query":"  Vă rog,   ce spune GDPR despre păstrarea datelor???  "}
+```
+
+Expect HTTP `200 OK` and `"query": "ce spune GDPR despre păstrarea datelor"`. The gateway supplies the tenant from the token.
+
+---
+
+## Acronym and synonym expansion (S3 T3, `rag-query-service`)
+
+The service normalizes the input first and returns it in `query`. It then runs `AcronymExpander.expand()` and returns the result in the additional `expandedQuery` field. The tenant, demo answer and citations are served as before.
+
+Expansion matches whole Unicode words regardless of case. It keeps the original acronym and appends its full form and any configured synonyms in parentheses. It annotates only the first eligible occurrence of each acronym and skips it if its full form already appears in the query. Queries without matches keep their text.
+
+The editable [sample dictionary](rag-query-service/config/acronyms.txt) is outside the JAR. Copy it to an accessible location or use it directly. In a PowerShell terminal at the repository root, configure and start the service as follows.
+
+```powershell
+$env:RAG_ACRONYMS_PATH = (Resolve-Path .\rag-query-service\config\acronyms.txt).Path
+.\mvnw.cmd -pl rag-query-service spring-boot:run
+```
+
+You can also set the Spring property `rag.acronyms.path` to an absolute file path. Use UTF-8 with one `ACRONYM = Full form` entry per line. Add optional synonyms after semicolons, for example `ÎS = Învățământ Secundar; studii secundare`. Blank lines and lines starting with `#` are ignored. Edit the file and restart the service to load the changes. A missing or invalid configured file, including a case-insensitive duplicate acronym, logs a startup warning and leaves expansion disabled. With no path configured, `expandedQuery` contains the normalized text.
+
+### Postman example for expansion
+
+1. With the sample dictionary configured, get an access token from `POST http://localhost:8080/api/auth/token` using the local credentials from **Quick Test** below.
+2. Send `POST http://localhost:8080/api/rag/query` with the token in **Authorization → Bearer Token**. Select **Body → raw → JSON** and send this request.
+
+```json
+{"query":"  Vă rog,  ce spun GDPR și FERPA???  "}
+```
+
+Expect HTTP `200 OK`, with `query` equal to `ce spun GDPR și FERPA` and `expandedQuery` equal to `ce spun GDPR (General Data Protection Regulation) și FERPA (Family Educational Rights and Privacy Act)`.
+
+---
+
+
 ## 🎯 Story 4: Retrieval quality, grounding and evaluation (`audit-analytics-service`)
 
 Story 4 makes the answers of the RAG engine trustworthy and measurable: the retrieved context is reranked, completed with its neighboring chunks, restricted to what the documents actually say (with citations), and the whole pipeline is measured against a golden set.
@@ -380,6 +484,115 @@ Current state: the harness measures retrieval metrics only (recall@k and MRR, do
 ```
 
 ---
+
+## Multi-query expansion and reciprocal rank fusion (S3 T4, `rag-query-service`)
+
+After normalization and acronym expansion, `MultiQueryExpander` preserves the expanded question at index 0. An optional provider supplies three or four rephrasings in the question's language, including Romanian and English, while preserving intent and constraints. The expander drops blanks and ignores case and repeated whitespace when checking for duplicates. A missing provider, provider error, or fewer than three usable alternatives yields just the expanded question. An empty question yields an empty list.
+
+`MultiQueryRetrieval` submits each search query to a `RankedChunkRetriever`, passing the validated public filters and a separate trusted security context to every call. It fuses successful lists when a call fails. Reciprocal rank fusion sums `1 / (k + rank)` over the lists containing each chunk, with 1-based ranks and a default `k` of 60. Each chunk contributes at most once per list, at its first position. The result sorts by descending score and breaks ties by document ID, version, then chunk index. The same three fields identify a chunk across lists.
+
+### Configuration
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `rag.retrieval.rrf.k` | `60` | Non-negative RRF rank constant. |
+| `MultiQueryExpander.AlternativesProvider` Spring bean | Absent | Register one adapter to enable alternate phrasing. Its `generate` method receives the expanded question and returns individual alternatives. A future adapter can use Spring AI `ChatClient` or another LLM. |
+| `logging.level.com.edupulse.rag` | Inherited | Set to `DEBUG` to see expansion time and query count, plus fusion time and retrieval call counts when the retrieval flow runs. Timings use nanoseconds. |
+
+The endpoint currently exposes the expansion step and serves the existing demo answer and citations. The full retrieval flow runs in tests against synthetic ranked lists. A production adapter must derive tenant and access permissions from verified identity and enforce them alongside the validated filters before ranking. It then needs to connect those rankings to pgvector and wire the retrieval flow into the endpoint. The current `X-Tenant-Id` response value is a demo field.
+
+### Postman examples
+
+Send a `POST` to `http://localhost:8081/api/rag/query` with `Content-Type: application/json` and this raw JSON body.
+
+```json
+{
+  "query": "Please, explain GDPR???",
+  "filters": {"source": "regulation.pdf", "page": 4}
+}
+```
+
+With the default configuration, the endpoint returns HTTP 200 and these fields.
+
+```json
+{
+  "query": "explain GDPR",
+  "expandedQuery": "explain GDPR (General Data Protection Regulation)",
+  "appliedFilters": {"source": "regulation.pdf", "page": 4},
+  "tenantId": "default-org",
+  "answer": "Sample compliance response with citation.",
+  "citations": [
+    {"source": "FERPA_Policy.pdf", "page": 4, "snippet": "Student record data privacy..."}
+  ],
+  "searchQueries": ["explain GDPR (General Data Protection Regulation)"]
+}
+```
+
+Sending `{"query":"GDPR","filters":{"page":"4"}}` returns HTTP 400 with `error: invalid_filters` and a `message`. The filter requires an integer page.
+
+### Tests and mock evaluation
+
+```powershell
+.\mvnw.cmd -pl rag-query-service test
+.\mvnw.cmd -pl rag-query-service "-Dtest=MultiQueryRetrievalTest" test
+```
+
+The evaluation asks “Who may access student records?” The fixture defines `access-policy` and `access-exceptions` as relevant and `archive-policy` as irrelevant. Recall@2 divides the number of relevant IDs in the first two hits by the two relevant IDs.
+
+| Approach | Ranked top two | Calls | Recall@2 |
+| --- | --- | ---: | ---: |
+| Original question | `access-policy`, `archive-policy` | 1 | 0.50 |
+| Original plus three rephrasings, fused with RRF | `access-policy`, `access-exceptions` | 4 | 1.00 |
+
+These scores describe the controlled fixture alone. Three or four alternatives add three or four retrieval calls. The current flow runs those calls sequentially, so their latencies add. A future LLM adapter can use one generation request per input, with provider latency and token charges. A future vector retriever may also incur an embedding call per search. The tests use local fixtures and require no API key.
+
+## Docker for `rag-query-service`
+
+From the repository root, build and run the Java 21 image. The build uses the root parent POM and packages the RAG module. The container runs as a non-root user and publishes port 8081 on localhost in these examples.
+
+```powershell
+docker build -f rag-query-service/Dockerfile -t edupulse/rag-query-service:local .
+docker run -d --name edupulse-rag -p 127.0.0.1:8081:8081 edupulse/rag-query-service:local
+docker logs -f edupulse-rag
+docker stop edupulse-rag
+docker rm edupulse-rag
+```
+
+Alternatively, launch just the RAG service with Compose. Use one of the two launch methods at a time.
+
+```powershell
+docker compose -f rag-query-service/compose.yaml up --build -d
+docker compose -f rag-query-service/compose.yaml logs -f rag-query-service
+docker compose -f rag-query-service/compose.yaml stop
+docker compose -f rag-query-service/compose.yaml down
+```
+
+The image loads the repository's acronym dictionary from `/app/config/acronyms.txt`. Rebuild after editing the source dictionary, or mount a readable UTF-8 file and set `RAG_ACRONYMS_PATH` to its absolute container path.
+
+If the host cannot bind port 8081, set `$env:RAG_HOST_PORT = '18081'` before running Compose, or use `-p 127.0.0.1:18081:8081` with `docker run`. Then use port 18081 in the smoke request. The application still listens on port 8081 inside the container.
+
+The default container settings disable Eureka registration, AI models, and database auto-configuration so the Story 3 demo can run by itself. To override them, use the optional, Git-ignored `rag-query-service/.env.docker` with Compose, or pass the same file to `docker run --env-file rag-query-service/.env.docker`. Set only the values relevant to the services you want to enable.
+
+| Variable | Connected configuration |
+| --- | --- |
+| `SPRING_AUTOCONFIGURE_EXCLUDE` | To enable JDBC only, set to `org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration`. To enable both JDBC and the pgvector bean, set to an empty value and configure the embedding model below. |
+| `SPRING_DATASOURCE_URL` | JDBC URL reachable from the container, for example `jdbc:postgresql://host.docker.internal:5434/edupulse_db` for the shared database published on Docker Desktop. |
+| `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | Supply your external database credentials. |
+| `EUREKA_CLIENT_ENABLED`, `SPRING_APPLICATION_JSON` | Set the first to `true` and the second to `{"eureka":{"client":{"service-url":{"defaultZone":"http://host.docker.internal:8080/eureka/"}}}}` for a registry on the Docker Desktop host. Use a registry address reachable from the container. |
+| `SPRING_AI_MODEL_CHAT`, `SPRING_AI_MODEL_EMBEDDING`, `OPENAI_API_KEY` | Set the relevant model selectors to `openai` and inject your API key at runtime. |
+
+Enabling the pgvector bean requires an initialized external schema. The endpoint still uses demo answer and citation data. Live retrieval and LLM query expansion require their respective adapters to be wired into the application.
+
+With the container running, check the endpoint and dictionary with this PowerShell request.
+
+```powershell
+$response = Invoke-RestMethod -Method Post http://localhost:8081/api/rag/query `
+    -ContentType 'application/json' `
+    -Body '{"query":"Please, explain GDPR???","filters":{"page":4}}'
+$response | ConvertTo-Json -Depth 5
+```
+
+Expect HTTP 200 with `query`, `expandedQuery`, `appliedFilters`, `tenantId`, `answer`, `citations`, and `searchQueries`. The expanded query and first search query should both be `explain GDPR (General Data Protection Regulation)`. The applied page filter should be `4`.
 
 ## 🚀 Getting Started
 

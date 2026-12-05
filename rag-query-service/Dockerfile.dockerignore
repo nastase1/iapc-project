@@ -1,0 +1,10 @@
+**
+!pom.xml
+!rag-query-service/
+rag-query-service/**
+!rag-query-service/pom.xml
+!rag-query-service/src/
+!rag-query-service/src/**
+rag-query-service/src/**/application-local.y*
+!rag-query-service/config/
+!rag-query-service/config/acronyms.txt
