@@ -5,7 +5,9 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -14,14 +16,41 @@ public class SafeMetadataFilter {
     private static final Set<String> ALLOWED_FIELDS =
             Set.of("doc_id", "source", "version", "page", "is_latest", "valid_from");
     private static final int MAX_STRING_LENGTH = 256;
+    private static final int MAX_GROUP_CLAUSES = 8;
 
-    public Conjunction validate(JsonNode filters) {
-        if (filters == null) {
+    public Filter validate(JsonNode filters) {
+        if (filters == null || filters.isNull()) {
             return new Conjunction(null, null, null, null, null, null);
         }
         if (!filters.isObject()) {
             throw new IllegalArgumentException("filters must be a JSON object.");
         }
+        JsonNode and = filters.get("and");
+        JsonNode or = filters.get("or");
+        if (and == null && or == null) {
+            return readConjunction(filters);
+        }
+        if (filters.size() != 1) {
+            throw new IllegalArgumentException("filters must contain exactly one logical operator without sibling fields.");
+        }
+        return and != null ? readGroup(LogicalOperator.AND, and) : readGroup(LogicalOperator.OR, or);
+    }
+
+    private static Group readGroup(LogicalOperator operator, JsonNode clauses) {
+        if (!clauses.isArray() || clauses.size() < 2 || clauses.size() > MAX_GROUP_CLAUSES) {
+            throw new IllegalArgumentException("A logical group must contain 2 to 8 clauses.");
+        }
+        List<Conjunction> conditions = new ArrayList<>();
+        for (JsonNode clause : clauses) {
+            if (!clause.isObject() || clause.isEmpty() || clause.get("and") != null || clause.get("or") != null) {
+                throw new IllegalArgumentException("Each logical clause must be a non-empty flat filter object.");
+            }
+            conditions.add(readConjunction(clause));
+        }
+        return new Group(operator, conditions);
+    }
+
+    private static Conjunction readConjunction(JsonNode filters) {
         if (filters.size() > ALLOWED_FIELDS.size()) {
             throw new IllegalArgumentException("filters may contain at most 6 fields.");
         }
@@ -86,9 +115,32 @@ public class SafeMetadataFilter {
         }
     }
 
+    public sealed interface Filter permits Conjunction, Group {
+        Map<String, Object> publicFilters();
+    }
+
+    public enum LogicalOperator { AND, OR }
+
+    public record Group(LogicalOperator operator, List<Conjunction> clauses) implements Filter {
+        public Group {
+            clauses = List.copyOf(clauses);
+            if (operator == null || clauses.size() < 2 || clauses.size() > MAX_GROUP_CLAUSES
+                    || clauses.stream().anyMatch(clause -> clause.publicFilters().isEmpty())) {
+                throw new IllegalArgumentException("A logical group requires an operator and 2 to 8 non-empty clauses.");
+            }
+        }
+
+        @Override
+        public Map<String, Object> publicFilters() {
+            return Map.of(operator == LogicalOperator.AND ? "and" : "or",
+                    clauses.stream().map(Conjunction::publicFilters).toList());
+        }
+    }
+
     /** All supplied fields are equality conditions combined with AND. */
     public record Conjunction(String docId, String source, String version, Integer page,
-                              Boolean isLatest, OffsetDateTime validFrom) {
+                              Boolean isLatest, OffsetDateTime validFrom) implements Filter {
+        @Override
         public Map<String, Object> publicFilters() {
             Map<String, Object> filters = new HashMap<>();
             putIfPresent(filters, "doc_id", docId);

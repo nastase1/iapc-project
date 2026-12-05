@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -14,16 +15,36 @@ import java.util.Set;
 
 @Component
 public class MultiQueryExpander {
+    static final int DEFAULT_VARIANTS = 3;
+    static final int MAX_VARIANTS = 8;
     private static final Logger log = LoggerFactory.getLogger(MultiQueryExpander.class);
     private final AlternativesProvider provider;
+    private final int variants;
 
     @Autowired
+    public MultiQueryExpander(ObjectProvider<AlternativesProvider> providers,
+                              @Value("${rag.expansion.variants:" + DEFAULT_VARIANTS + "}") int variants) {
+        this(providers.getIfAvailable(), variants);
+    }
+
     public MultiQueryExpander(ObjectProvider<AlternativesProvider> providers) {
-        this(providers.getIfAvailable());
+        this(providers, DEFAULT_VARIANTS);
     }
 
     public MultiQueryExpander(AlternativesProvider provider) {
+        this(provider, DEFAULT_VARIANTS);
+    }
+
+    public MultiQueryExpander(AlternativesProvider provider, int variants) {
+        validateVariants(variants);
         this.provider = provider;
+        this.variants = variants;
+    }
+
+    static void validateVariants(int variants) {
+        if (variants < 1 || variants > MAX_VARIANTS) {
+            throw new IllegalArgumentException("rag.expansion.variants must be between 1 and " + MAX_VARIANTS + ".");
+        }
     }
 
     public List<String> expand(String expandedQuery) {
@@ -54,12 +75,12 @@ public class MultiQueryExpander {
             for (String alternative : alternatives) {
                 if (alternative != null && !alternative.isBlank() && seen.add(deduplicationKey(alternative))) {
                     queries.add(alternative.strip());
-                    if (queries.size() == 5) {
-                        break;
+                    if (queries.size() == variants + 1) {
+                        return List.copyOf(queries);
                     }
                 }
             }
-            return queries.size() >= 4 ? List.copyOf(queries) : fallback;
+            return fallback;
         } catch (RuntimeException ex) {
             log.debug("Multi-query provider failed ({})", ex.getClass().getSimpleName());
             return fallback;
@@ -73,7 +94,7 @@ public class MultiQueryExpander {
     @FunctionalInterface
     public interface AlternativesProvider {
         /**
-         * Generate three or four alternative search phrasings in the question's language
+         * Generate alternative search phrasings in the question's language
          * (including Romanian and English), preserving intent, constraints and named entities.
          * Return individual phrasings without numbering or explanatory text.
          */

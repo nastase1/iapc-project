@@ -148,7 +148,7 @@ All client calls go through `http://localhost:8080`.
 
 ## Safe metadata filtering (S3 T1, `rag-query-service`)
 
-`POST /api/rag/query` accepts an optional `filters` JSON object. Every supplied field is an equality condition, and all conditions are combined with **AND**. An omitted or empty object yields `"appliedFilters": {}`.
+`POST /api/rag/query` accepts optional public metadata filters. A flat object combines equality conditions with **AND**. An omitted, null, or empty `filters` value follows the standard query flow and yields `"appliedFilters": {}`.
 
 | Filter | JSON type and allowed values |
 | --- | --- |
@@ -157,7 +157,7 @@ All client calls go through `http://localhost:8080`.
 | `is_latest` | Boolean |
 | `valid_from` | ISO-8601 timestamp string with a UTC offset, such as `2026-11-25T09:00:00Z` |
 
-The endpoint accepts up to six fields and limits each string to 256 UTF-16 code units. Nulls, blank strings, incorrect JSON types, nested objects, arrays, and unknown fields return HTTP 400. The allowlist excludes `tenant_id`, `org_unit`, and `access_level`. Tenant and access constraints belong to the retrieval security context. AND is the only supported grouping.
+An explicit group has exactly one top-level key, `and` or `or`, and two to eight non-empty flat clauses. Fields within each clause use AND. Each clause accepts up to six whitelisted fields, and strings have a 256 UTF-16 code unit limit. Null field values, blank strings, incorrect types, unsupported operators, nested groups, and mixed group and flat keys return HTTP 400. In connected mode, pgvector applies the public filters inside the JWT-verified tenant, org-unit, and access scope before ranking. Every filter value is bound as a SQL parameter.
 
 In Postman, send a POST to `http://localhost:8081/api/rag/query` with **Body → raw → JSON** while the RAG service is running locally.
 
@@ -172,12 +172,19 @@ In Postman, send a POST to `http://localhost:8081/api/rag/query` with **Body →
 }
 ```
 
-The expected HTTP 200 response uses the default tenant for a direct local request without an `X-Tenant-Id` header. The service validates and prepares the filters. Applying them to pgvector and enforcing tenant and access restrictions during retrieval are future integration work. The answer and citations still come from the demo response. Timestamps in `appliedFilters` are formatted from the parsed value.
+To match page 4 of one source or any page of another source, send this OR group.
+
+```json
+{"query":"What does the regulation say about exams?", "filters":{"or":[{"source":"regulation.pdf","page":4},{"source":"guidance.pdf"}]}}
+```
+
+In demo mode, the flat request above returns HTTP 200 with the default tenant when the direct request omits `X-Tenant-Id`. The answer and citations are demo data. Timestamps in `appliedFilters` are formatted from the parsed value. The [T1 Postman collection](<rag-query-service/postman/Story 3 Task 1>) covers explicit AND and OR, absent filters, and invalid requests.
 
 ```json
 {
   "query": "What does the regulation say about exams",
   "expandedQuery": "What does the regulation say about exams",
+  "searchQueries": ["What does the regulation say about exams"],
   "tenantId": "default-org",
   "answer": "Sample compliance response with citation.",
   "citations": [
@@ -201,11 +208,11 @@ The endpoint returns HTTP 400 with this body.
 
 ## Query normalization (S3 T2, `rag-query-service`)
 
-`POST /api/rag/query` returns the normalized text in `query`. The response also includes the tenant and the demo answer and citations. The service uses the `X-Tenant-Id` header or defaults to `default-org` when called directly without it.
+`POST /api/rag/query` returns the normalized text in `query`. Demo mode uses `X-Tenant-Id` or defaults to `default-org`. Connected mode derives the tenant from the verified JWT and returns a retrieval status with empty citations.
 
 `QueryNormalizer` collapses Unicode whitespace to single spaces, removes trailing question marks (including runs separated by spaces), and strips consecutive leading `te rog`, `vă rog`, `va rog`, and `please` prefixes. It recognizes the prefixes regardless of case and accepts an optional comma or colon after each prefix. The rest of the text keeps its case, diacritics, acronyms, and punctuation. An omitted, null, empty, or whitespace-only query becomes an empty string. Reapplying normalization yields the same text.
 
-The original query is logged only at `TRACE` for `com.edupulse.rag.controller.ComplianceRagController`, with control characters escaped. To inspect the original text locally, set `--logging.level.com.edupulse.rag.controller.ComplianceRagController=TRACE` when starting the service and use a sample without personal data.
+Original-query logging is off by default. For a local synthetic demonstration, configure one exact query with `RAG_LOGGING_SYNTHETIC_QUERY` and enable TRACE for `com.edupulse.rag.controller`. The controller logs the pre-normalized text only on an exact match in demo mode and escapes control characters. Connected mode keeps original-query logging disabled. Rejected filters, credentials, and scopes emit fixed WARN events without request data. See the [synthetic logging example](rag-query-service/README.md#synthetic-query-logging-and-rejection-events).
 
 ### Postman example
 
@@ -222,7 +229,7 @@ Expect HTTP `200 OK` and `"query": "ce spune GDPR despre păstrarea datelor"`. T
 
 ## Acronym and synonym expansion (S3 T3, `rag-query-service`)
 
-The service normalizes the input first and returns it in `query`. It then runs `AcronymExpander.expand()` and returns the result in the additional `expandedQuery` field. The tenant, demo answer and citations are served as before.
+The service normalizes the input first and returns it in `query`. It then runs `AcronymExpander.expand()` and returns the result in `expandedQuery`. Connected retrieval uses that expanded question as its first search query.
 
 Expansion matches whole Unicode words regardless of case. It keeps the original acronym and appends its full form and any configured synonyms in parentheses. It annotates only the first eligible occurrence of each acronym and skips it if its full form already appears in the query. Queries without matches keep their text.
 
@@ -487,7 +494,7 @@ Current state: the harness measures retrieval metrics only (recall@k and MRR, do
 
 ## Multi-query expansion and reciprocal rank fusion (S3 T4, `rag-query-service`)
 
-After normalization and acronym expansion, `MultiQueryExpander` preserves the expanded question at index 0. An optional provider supplies three or four rephrasings in the question's language, including Romanian and English, while preserving intent and constraints. The expander drops blanks and ignores case and repeated whitespace when checking for duplicates. A missing provider, provider error, or fewer than three usable alternatives yields just the expanded question. An empty question yields an empty list.
+After normalization and acronym expansion, `MultiQueryExpander` keeps the expanded question first. In connected mode, Spring AI uses the OpenAI chat model to generate three alternatives by default in the question's language. The expander drops blanks and ignores case and repeated whitespace when checking for duplicates. A missing or failed provider, timeout, exceeded budget, or insufficient distinct alternatives falls back to the expanded question alone. An empty question yields an empty list.
 
 `MultiQueryRetrieval` submits each search query to a `RankedChunkRetriever`, passing the validated public filters and a separate trusted security context to every call. It fuses successful lists when a call fails. Reciprocal rank fusion sums `1 / (k + rank)` over the lists containing each chunk, with 1-based ranks and a default `k` of 60. Each chunk contributes at most once per list, at its first position. The result sorts by descending score and breaks ties by document ID, version, then chunk index. The same three fields identify a chunk across lists.
 
@@ -496,10 +503,13 @@ After normalization and acronym expansion, `MultiQueryExpander` preserves the ex
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `rag.retrieval.rrf.k` | `60` | Non-negative RRF rank constant. |
-| `MultiQueryExpander.AlternativesProvider` Spring bean | Absent | Register one adapter to enable alternate phrasing. Its `generate` method receives the expanded question and returns individual alternatives. A future adapter can use Spring AI `ChatClient` or another LLM. |
-| `logging.level.com.edupulse.rag` | Inherited | Set to `DEBUG` to see expansion time and query count, plus fusion time and retrieval call counts when the retrieval flow runs. Timings use nanoseconds. |
+| `rag.expansion.variants` | `3` | Number of distinct alternatives, configurable from 1 to 8. |
+| `rag.expansion.timeout` | `3s` | Expansion deadline. |
+| `rag.expansion.max-input-tokens`, `rag.expansion.max-output-tokens` | `4096`, `256` | Input budget and provider completion cap. |
+| `rag.expansion.max-cost-usd` | `0.005` | Estimated per-expansion cap based on configured token rates. Embedding calls are outside this cap. |
+| `logging.level.com.edupulse.rag` | Inherited | Set to `DEBUG` for model latency, reported tokens and estimated cost when available, query counts, and fusion timing. |
 
-The endpoint currently exposes the expansion step and serves the existing demo answer and citations. The full retrieval flow runs in tests against synthetic ranked lists. A production adapter must derive tenant and access permissions from verified identity and enforce them alongside the validated filters before ranking. It then needs to connect those rankings to pgvector and wire the retrieval flow into the endpoint. The current `X-Tenant-Id` response value is a demo field.
+The default profile serves the demo answer and citations without model or database calls. The `connected` profile validates a bearer JWT, expands the question with Spring AI/OpenAI, retrieves authorized pgvector chunks, and fuses them with RRF. Connected responses show the actual `searchQueries`, a retrieval status in `answer`, and empty `citations` until Audit grounding is wired. See the [module configuration](rag-query-service/README.md#connected-mode) for credentials and database setup.
 
 ### Postman examples
 
@@ -512,7 +522,7 @@ Send a `POST` to `http://localhost:8081/api/rag/query` with `Content-Type: appli
 }
 ```
 
-With the default configuration, the endpoint returns HTTP 200 and these fields.
+In demo mode with the acronym dictionary configured, the endpoint returns HTTP 200 and these fields.
 
 ```json
 {
@@ -533,8 +543,8 @@ Sending `{"query":"GDPR","filters":{"page":"4"}}` returns HTTP 400 with `error: 
 ### Tests and mock evaluation
 
 ```powershell
-.\mvnw.cmd -pl rag-query-service test
-.\mvnw.cmd -pl rag-query-service "-Dtest=MultiQueryRetrievalTest" test
+mvn -pl rag-query-service test
+mvn -pl rag-query-service "-Dtest=QueryNormalizerTest,ComplianceRagControllerTest,MultiQueryRetrievalTest,OpenAiQueryAlternativesProviderTest,OpenAiQueryExpansionWireTest" test
 ```
 
 The evaluation asks “Who may access student records?” The fixture defines `access-policy` and `access-exceptions` as relevant and `archive-policy` as irrelevant. Recall@2 divides the number of relevant IDs in the first two hits by the two relevant IDs.
@@ -544,7 +554,7 @@ The evaluation asks “Who may access student records?” The fixture defines `a
 | Original question | `access-policy`, `archive-policy` | 1 | 0.50 |
 | Original plus three rephrasings, fused with RRF | `access-policy`, `access-exceptions` | 4 | 1.00 |
 
-These scores describe the controlled fixture alone. Three or four alternatives add three or four retrieval calls. The current flow runs those calls sequentially, so their latencies add. A future LLM adapter can use one generation request per input, with provider latency and token charges. A future vector retriever may also incur an embedding call per search. The tests use local fixtures and require no API key.
+These scores describe mocked expansion and rankings. Connected-profile integration tests use a seeded pgvector database with mocked chat and fixed embeddings. Live OpenAI output, latency, billing, and recall remain unmeasured. A default connected request can make one generation call and four sequential embedding and retrieval calls. See the [module verification instructions](rag-query-service/README.md#verification) for the disposable database tests.
 
 ## Docker for `rag-query-service`
 
@@ -575,13 +585,14 @@ The default container settings disable Eureka registration, AI models, and datab
 
 | Variable | Connected configuration |
 | --- | --- |
-| `SPRING_AUTOCONFIGURE_EXCLUDE` | To enable JDBC only, set to `org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration`. To enable both JDBC and the pgvector bean, set to an empty value and configure the embedding model below. |
+| `SPRING_PROFILES_ACTIVE` | Set to `connected` to enable authenticated retrieval. Remove old demo-only auto-configuration exclusions and model overrides. |
 | `SPRING_DATASOURCE_URL` | JDBC URL reachable from the container, for example `jdbc:postgresql://host.docker.internal:5434/edupulse_db` for the shared database published on Docker Desktop. |
 | `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | Supply your external database credentials. |
 | `EUREKA_CLIENT_ENABLED`, `SPRING_APPLICATION_JSON` | Set the first to `true` and the second to `{"eureka":{"client":{"service-url":{"defaultZone":"http://host.docker.internal:8080/eureka/"}}}}` for a registry on the Docker Desktop host. Use a registry address reachable from the container. |
-| `SPRING_AI_MODEL_CHAT`, `SPRING_AI_MODEL_EMBEDDING`, `OPENAI_API_KEY` | Set the relevant model selectors to `openai` and inject your API key at runtime. |
+| `OPENAI_API_KEY` | Inject the key at runtime for connected chat and embeddings. |
+| `JWT_SECRET`, `JWT_ISSUER` | Match the gateway's signing configuration. The issuer defaults to `edupulse-gateway`. |
 
-Enabling the pgvector bean requires an initialized external schema. The endpoint still uses demo answer and citation data. Live retrieval and LLM query expansion require their respective adapters to be wired into the application.
+Connected mode requires the initialized external vector schema and an authenticated request. The following smoke request targets demo mode.
 
 With the container running, check the endpoint and dictionary with this PowerShell request.
 

@@ -19,7 +19,7 @@ class MultiQueryRetrievalTest {
     private static final RetrievedChunk ACCESS = new RetrievedChunk("access-policy", "1", 0);
     private static final RetrievedChunk EXCEPTIONS = new RetrievedChunk("access-exceptions", "1", 0);
     private static final RetrievedChunk ARCHIVE = new RetrievedChunk("archive-policy", "1", 0);
-    private static final SafeMetadataFilter.Conjunction FILTERS = new SafeMetadataFilter().validate(null);
+    private static final SafeMetadataFilter.Filter FILTERS = new SafeMetadataFilter().validate(null);
     private static final RankedChunkRetriever.SecurityContext SECURITY =
             new RankedChunkRetriever.SecurityContext("fixture-school", Set.of("staff"));
 

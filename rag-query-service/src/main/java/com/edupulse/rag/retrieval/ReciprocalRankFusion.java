@@ -23,19 +23,21 @@ public class ReciprocalRankFusion {
     }
 
     public List<ScoredChunk> fuse(List<? extends List<RetrievedChunk>> rankings) {
-        Map<RetrievedChunk, List<Integer>> ranksByChunk = new HashMap<>();
+        Map<ChunkId, RankedHit> ranksByChunk = new HashMap<>();
         for (List<RetrievedChunk> ranking : rankings) {
-            Set<RetrievedChunk> seen = new HashSet<>();
+            Set<ChunkId> seen = new HashSet<>();
             for (int position = 0; position < ranking.size(); position++) {
                 RetrievedChunk chunk = ranking.get(position);
-                if (seen.add(chunk)) {
-                    ranksByChunk.computeIfAbsent(chunk, ignored -> new ArrayList<>()).add(position + 1);
+                var id = new ChunkId(chunk.docId(), chunk.version(), chunk.chunkIndex());
+                if (seen.add(id)) {
+                    ranksByChunk.computeIfAbsent(id, ignored -> new RankedHit(chunk, new ArrayList<>()))
+                            .ranks().add(position + 1);
                 }
             }
         }
 
-        return ranksByChunk.entrySet().stream()
-                .map(hit -> new ScoredChunk(hit.getKey(), hit.getValue().stream().sorted()
+        return ranksByChunk.values().stream()
+                .map(hit -> new ScoredChunk(hit.chunk(), hit.ranks().stream().sorted()
                         .mapToDouble(rank -> 1.0 / (k + (double) rank)).sum()))
                 .sorted(Comparator.comparingDouble(ScoredChunk::score).reversed()
                         .thenComparing(hit -> hit.chunk().docId())
@@ -45,4 +47,8 @@ public class ReciprocalRankFusion {
     }
 
     public record ScoredChunk(RetrievedChunk chunk, double score) {}
+
+    private record ChunkId(String docId, String version, int chunkIndex) {}
+
+    private record RankedHit(RetrievedChunk chunk, List<Integer> ranks) {}
 }

@@ -12,10 +12,7 @@ COPY rag-query-service/config/acronyms.txt /app/config/acronyms.txt
 RUN chmod 0755 /app/config && chmod 0444 /app/config/acronyms.txt
 
 ENV RAG_ACRONYMS_PATH=/app/config/acronyms.txt \
-    EUREKA_CLIENT_ENABLED=false \
-    SPRING_AI_MODEL_CHAT=none \
-    SPRING_AI_MODEL_EMBEDDING=none \
-    SPRING_AUTOCONFIGURE_EXCLUDE=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration,org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration
+    EUREKA_CLIENT_ENABLED=false
 
 USER 10001:10001
 EXPOSE 8081

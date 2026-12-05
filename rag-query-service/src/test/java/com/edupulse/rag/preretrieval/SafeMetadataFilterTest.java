@@ -6,6 +6,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,8 +17,9 @@ class SafeMetadataFilterTest {
     private final SafeMetadataFilter filter = new SafeMetadataFilter();
 
     @Test
-    void acceptsOmittedAndEmptyFilters() {
+    void acceptsOmittedNullAndEmptyFilters() {
         assertThat(filter.validate(null).publicFilters()).isEmpty();
+        assertThat(filter.validate(json.readTree("null")).publicFilters()).isEmpty();
         assertThat(filter.validate(json.readTree("{}")).publicFilters()).isEmpty();
     }
 
@@ -26,8 +28,28 @@ class SafeMetadataFilterTest {
         String source = "' OR 1=1 --" + "a".repeat(245);
         var result = filter.validate(json.readTree("{\"source\":\"" + source + "\"}"));
         assertThat(source).hasSize(256);
-        assertThat(result.source()).isEqualTo(source);
         assertThat(result.publicFilters()).isEqualTo(Map.of("source", source));
+    }
+
+    @Test
+    void validatesOrAlternativesAsTypedAndClauses() {
+        var result = filter.validate(json.readTree("""
+                {"or":[{"page":4,"is_latest":false},{"valid_from":"2026-11-25T11:30:15+02:00"}]}
+                """));
+        assertThat(result).isEqualTo(new SafeMetadataFilter.Group(SafeMetadataFilter.LogicalOperator.OR, List.of(
+                new SafeMetadataFilter.Conjunction(null, null, null, 4, false, null),
+                new SafeMetadataFilter.Conjunction(null, null, null, null, null,
+                        OffsetDateTime.parse("2026-11-25T11:30:15+02:00")))));
+        assertThat(result.publicFilters()).isEqualTo(Map.of("or", List.of(
+                Map.of("page", 4, "is_latest", false), Map.of("valid_from", "2026-11-25T11:30:15+02:00"))));
+    }
+
+    @Test
+    void acceptsExplicitAnd() {
+        var result = filter.validate(json.readTree("{\"and\":[{\"source\":\"policy.pdf\"},{\"page\":4}]}"));
+        assertThat(result).isEqualTo(new SafeMetadataFilter.Group(SafeMetadataFilter.LogicalOperator.AND, List.of(
+                new SafeMetadataFilter.Conjunction(null, "policy.pdf", null, null, null, null),
+                new SafeMetadataFilter.Conjunction(null, null, null, 4, null, null))));
     }
 
     @Test
@@ -50,7 +72,21 @@ class SafeMetadataFilterTest {
             {"tenant_id":"other"} | Unknown filter field
             {"org_unit":"other"} | Unknown filter field
             {"access_level":"admin"} | Unknown filter field
-            {"or":[]} | Unknown filter field
+            {"or":[]} | 2 to 8 clauses
+            {"or":[{"page":1}]} | 2 to 8 clauses
+            {"and":{"page":1}} | 2 to 8 clauses
+            {"or":null} | 2 to 8 clauses
+            {"xor":[{"page":1},{"page":2}]} | Unknown filter field
+            {"and":[],"or":[]} | exactly one logical operator
+            {"or":[],"page":1} | exactly one logical operator
+            {"or":[{"page":1},{}]} | non-empty flat filter object
+            {"or":[{"page":1},null]} | non-empty flat filter object
+            {"and":[{"page":1},{"or":[{"page":2},{"page":3}]}]} | non-empty flat filter object
+            {"or":[{"page":1},{"page":{"gt":2}}]} | page must be an integer
+            {"or":[{"page":1},{"page":"2"}]} | page must be an integer
+            {"or":[{"page":1},{"tenant_id":"other"}]} | Unknown filter field
+            {"or":[{"page":1},{"org_unit":"other"}]} | Unknown filter field
+            {"or":[{"page":1},{"access_level":"PRIVATE"}]} | Unknown filter field
             {"doc_id":1} | doc_id must be a string
             {"source":null} | source must be a string
             {"source":""} | source must not be blank
@@ -79,5 +115,12 @@ class SafeMetadataFilterTest {
         var input = json.readTree("{\"version\":\"" + "a".repeat(257) + "\"}");
         assertThatIllegalArgumentException().isThrownBy(() -> filter.validate(input))
                 .withMessageContaining("version must be at most 256");
+    }
+
+    @Test
+    void rejectsOversizedGroups() {
+        var input = json.readTree("{\"or\":[" + "{\"page\":1},".repeat(8) + "{\"page\":2}]}");
+        assertThatIllegalArgumentException().isThrownBy(() -> filter.validate(input))
+                .withMessageContaining("2 to 8 clauses");
     }
 }

@@ -22,7 +22,7 @@ public class MultiQueryRetrieval {
         this.fusion = fusion;
     }
 
-    public Result search(String expandedQuery, SafeMetadataFilter.Conjunction filters,
+    public Result search(String expandedQuery, SafeMetadataFilter.Filter filters,
                          RankedChunkRetriever.SecurityContext security) {
         Objects.requireNonNull(filters);
         Objects.requireNonNull(security);

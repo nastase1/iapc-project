@@ -21,7 +21,7 @@ class ReciprocalRankFusionTest {
 
     @Test
     void countsOnlyFirstOccurrenceWithinOneRankingAndKeepsDistinctChunkIds() {
-        var duplicate = new RetrievedChunk("a", "1", 0);
+        var duplicate = new RetrievedChunk("a", "1", 0, new RetrievedChunk.Evidence("s", 1, "other payload", 0.5));
         var nextVersion = new RetrievedChunk("a", "2", 0);
         var nextChunk = new RetrievedChunk("a", "1", 1);
         var hits = new ReciprocalRankFusion(0).fuse(List.of(List.of(a, duplicate, b, nextVersion, nextChunk)));

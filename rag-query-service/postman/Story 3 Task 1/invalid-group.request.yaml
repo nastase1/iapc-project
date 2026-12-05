@@ -1,0 +1,19 @@
+$kind: http-request
+name: Invalid OR scope
+order: 7000
+method: POST
+url: '{{base_url}}/api/rag/query'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"query":"explain GDPR","filters":{"or":[{"page":4},{"tenant_id":"other-tenant"}]}}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 400 and expected filter response', () => {
+        pm.response.to.have.status(400);
+        pm.expect(pm.response.json().error).to.equal('invalid_filters');
+      });

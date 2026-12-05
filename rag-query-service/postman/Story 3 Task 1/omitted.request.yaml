@@ -1,0 +1,20 @@
+$kind: http-request
+name: Omitted filters
+order: 5000
+method: POST
+url: '{{base_url}}/api/rag/query'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"query":"explain GDPR"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 200 and expected filter response', () => {
+        pm.response.to.have.status(200);
+        const sent = JSON.parse(pm.request.body.raw).filters ?? {};
+        pm.expect(pm.response.json().appliedFilters).to.deep.equal(sent);
+      });
