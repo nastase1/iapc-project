@@ -6,20 +6,13 @@ server:
 spring:
   application:
     name: rag-query-service
-  datasource:
-    url: jdbc:postgresql://localhost:5434/edupulse_db
-    username: postgres
-    password: postgres
-    driver-class-name: org.postgresql.Driver
   ai:
-    openai:
-      api-key: ${OPENAI_API_KEY:demo-key}
-      chat:
-        options:
-          model: gpt-4o
-      embedding:
-        options:
-          model: text-embedding-3-small
+    model:
+      audio:
+        speech: none
+        transcription: none
+      image: none
+      moderation: none
     vectorstore:
       pgvector:
         initialize-schema: false # schema este creata de gateway-ingestion-service
@@ -39,3 +32,44 @@ management:
     web:
       exposure:
         include: health,info
+
+---
+spring:
+  config:
+    activate:
+      on-profile: "!connected"
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration
+  ai:
+    model:
+      chat: none
+      embedding: none
+
+---
+spring:
+  config:
+    activate:
+      on-profile: connected
+  datasource:
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    hikari:
+      connection-timeout: 5000
+  jdbc:
+    template:
+      query-timeout: 5s
+  ai:
+    model:
+      chat: none
+      embedding: openai
+    openai:
+      api-key: ${OPENAI_API_KEY}
+      chat:
+        options:
+          model: gpt-4o
+      embedding:
+        options:
+          model: text-embedding-3-small

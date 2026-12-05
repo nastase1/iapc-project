@@ -14,13 +14,33 @@ public interface RankedChunkRetriever {
      */
     List<RetrievedChunk> retrieve(String query, SafeMetadataFilter.Conjunction filters, SecurityContext security);
 
-    /** Construct from verified server-side identity and access claims. */
-    record SecurityContext(String tenantId, Set<String> accessLevels) {
-        public SecurityContext {
+    final class SecurityContext {
+        private final String tenantId;
+        private final Set<String> accessLevels;
+        private final String orgUnit;
+
+        /** Unverified context for test and non-production retrievers. */
+        public SecurityContext(String tenantId, Set<String> accessLevels) {
+            this(tenantId, accessLevels, null);
+        }
+
+        private SecurityContext(String tenantId, Set<String> accessLevels, String orgUnit) {
             if (tenantId == null || tenantId.isBlank()) {
                 throw new IllegalArgumentException("A trusted tenant ID is required.");
             }
-            accessLevels = Set.copyOf(Objects.requireNonNull(accessLevels));
+            this.tenantId = tenantId;
+            this.accessLevels = Set.copyOf(Objects.requireNonNull(accessLevels));
+            this.orgUnit = orgUnit;
         }
+
+        static SecurityContext verified(RetrievalIdentityVerifier.Identity identity) {
+            return new SecurityContext(identity.tenantId(), Set.of("PUBLIC"), identity.orgUnit());
+        }
+
+        public String tenantId() { return tenantId; }
+
+        public Set<String> accessLevels() { return accessLevels; }
+
+        String orgUnit() { return orgUnit; }
     }
 }
