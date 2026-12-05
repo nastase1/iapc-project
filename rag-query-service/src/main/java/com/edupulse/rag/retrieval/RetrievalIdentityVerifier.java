@@ -4,6 +4,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 
+import java.time.Instant;
 import java.util.List;
 
 /** Converts a signed gateway token into the scope accepted by the pgvector retriever. */
@@ -16,20 +17,24 @@ public final class RetrievalIdentityVerifier {
 
     public RankedChunkRetriever.SecurityContext verify(String token) {
         if (token == null || token.isBlank()) {
-            throw new SecurityException("A verified retrieval identity is required.");
+            throw new InvalidTokenException();
         }
+        Jwt jwt;
         try {
-            Jwt jwt = decoder.decode(token);
-            if (jwt.getExpiresAt() == null || !(jwt.getClaims().get("roles") instanceof List<?> roles)
-                    || roles.stream().noneMatch(RetrievalIdentityVerifier::allowedRole)) {
-                throw new SecurityException("The token does not authorize document retrieval.");
-            }
-            required(jwt.getClaims().get("sub"));
-            return RankedChunkRetriever.SecurityContext.verified(new Identity(
-                    required(jwt.getClaims().get("tenant_id")), required(jwt.getClaims().get("org_unit"))));
+            jwt = decoder.decode(token);
         } catch (JwtException | IllegalArgumentException ex) {
-            throw new SecurityException("The retrieval token is invalid.", ex);
+            throw new InvalidTokenException(ex);
         }
+        if (jwt.getExpiresAt() == null || !jwt.getExpiresAt().isAfter(Instant.now())) {
+            throw new InvalidTokenException();
+        }
+        if (!(jwt.getClaims().get("roles") instanceof List<?> roles)
+                || roles.stream().noneMatch(RetrievalIdentityVerifier::allowedRole)) {
+            throw new RetrievalAccessDeniedException();
+        }
+        required(jwt.getClaims().get("sub"));
+        return RankedChunkRetriever.SecurityContext.verified(new Identity(
+                required(jwt.getClaims().get("tenant_id")), required(jwt.getClaims().get("org_unit"))));
     }
 
     private static boolean allowedRole(Object role) {
@@ -38,9 +43,25 @@ public final class RetrievalIdentityVerifier {
 
     private static String required(Object claim) {
         if (!(claim instanceof String value) || value.isBlank()) {
-            throw new SecurityException("The retrieval token is missing required identity claims.");
+            throw new RetrievalAccessDeniedException();
         }
         return value;
+    }
+
+    public static final class InvalidTokenException extends SecurityException {
+        private InvalidTokenException() {
+            super("A valid bearer token is required.");
+        }
+
+        private InvalidTokenException(Throwable cause) {
+            super("A valid bearer token is required.", cause);
+        }
+    }
+
+    public static final class RetrievalAccessDeniedException extends SecurityException {
+        private RetrievalAccessDeniedException() {
+            super("The token does not authorize document retrieval.");
+        }
     }
 
     static final class Identity {

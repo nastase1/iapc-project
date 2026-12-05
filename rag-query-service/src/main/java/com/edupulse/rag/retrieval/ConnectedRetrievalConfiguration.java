@@ -1,5 +1,6 @@
 package com.edupulse.rag.retrieval;
 
+import com.edupulse.rag.preretrieval.MultiQueryExpander;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -18,6 +19,12 @@ import java.util.Map;
 @Configuration(proxyBeanMethods = false)
 @Profile("connected")
 class ConnectedRetrievalConfiguration {
+    @Bean
+    MultiQueryRetrieval multiQueryRetrieval(MultiQueryExpander expander, PgVectorRankedChunkRetriever retriever,
+                                            ReciprocalRankFusion fusion) {
+        return new MultiQueryRetrieval(expander, retriever, fusion);
+    }
+
     @Bean
     RetrievalIdentityVerifier retrievalIdentityVerifier(@Value("${JWT_SECRET}") String secret,
                                                         @Value("${JWT_ISSUER:edupulse-gateway}") String issuer) {

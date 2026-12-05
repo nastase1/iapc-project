@@ -1,6 +1,6 @@
 # RAG pgvector retrieval adapter
 
-The default Spring configuration runs the demo endpoint without a database or model API key. The `connected` profile registers `PgVectorRankedChunkRetriever` and `RetrievalIdentityVerifier`. The current HTTP controller still returns the Story 3 demo response. The adapter is available to server-side callers.
+The default Spring configuration runs the Story 3 demo endpoint without a database or model API key. The `connected` profile wires `POST /api/rag/query` to the JWT verifier, multi-query retrieval, pgvector and reciprocal rank fusion.
 
 ## Connected mode
 
@@ -17,11 +17,29 @@ Set these variables in the process environment or the Git-ignored `.env.docker` 
 
 From the repository root, run `mvn -pl rag-query-service spring-boot:run` or `docker compose -f rag-query-service/compose.yaml up --build`. Remove any old demo-only overrides for `SPRING_AI_MODEL_EMBEDDING` and `SPRING_AUTOCONFIGURE_EXCLUDE` from the process or Compose env file. The adapter expects PostgreSQL 16+, the pgvector extension, and the ingestion-owned `public.vector_store` with `id`, `content`, `metadata json` and `embedding vector(1536)`. Connected startup performs a read-only schema probe. Invalid provider credentials surface when embedding is called.
 
-Server-side callers must pass the signed token to `RetrievalIdentityVerifier.verify` and use the returned context for the current request. The verifier checks the signature, issuer, expiration, and required subject, tenant, org unit and role claims. Both supported gateway roles can retrieve `PUBLIC` chunks in their own tenant and org unit. Additional access levels and org-unit grants need a shared policy. Request headers and arbitrary caller-created contexts cannot authorize this adapter.
+In connected mode, send `Authorization: Bearer <JWT>` with a gateway-issued token. The verifier checks the HS256 signature, issuer, and required expiration. The signed subject, tenant, org unit, and roles establish the request's scope. Both supported gateway roles can retrieve `PUBLIC` chunks in their own tenant and org unit. Additional access levels and org-unit grants need a shared policy. Raw identity headers such as `X-Tenant-Id` have no effect in connected mode.
 
 The adapter binds public filters and verified scope together before the SQL limit, compares `valid_from` as a timestamp with time zone, and orders by ascending cosine distance. Returned evidence contains source, optional page, text and raw cosine similarity for that search. RRF still deduplicates by document ID, version and chunk index and uses list positions. Database and embedding failures propagate as failures. No matches return an empty list.
 
-The current query favors deterministic ranking within the authorized set. It may sort matching rows instead of using HNSW, so measure query plans and latency against representative data before tuning. Grounding and the controller-to-retriever call remain future work.
+The current query favors deterministic ranking within the authorized set. It may sort matching rows instead of using HNSW.
+
+### Connected HTTP response
+
+In Postman, send `POST /api/rag/query` with the bearer header, `Content-Type: application/json`, and a body such as `{"query":"Explain GDPR","filters":{"page":4}}`.
+
+The response fields are `query`, `expandedQuery`, `searchQueries`, `tenantId`, `appliedFilters`, `answer`, and `citations`. Connected mode reports the actual search queries and returns a retrieval status in `answer` with an empty `citations` array. Retrieved chunks stay inside the service until an authenticated Audit grounding contract is available.
+
+| HTTP status | Connected behavior |
+| --- | --- |
+| 200 | Retrieval completed, returned no matches, or completed partially. Results from successful searches still go through RRF. |
+| 400 | Invalid public filters or query shape. |
+| 401 | Bearer token missing, expired, malformed, or invalid. |
+| 403 | Valid token lacks required retrieval claims or roles. |
+| 503 | Every attempted search failed. The seven response fields still report the retrieval outage and attempted queries. |
+
+### Gateway interoperability
+
+The connected tests use signed tokens at the RAG controller. Live forwarding of the bearer token through the gateway remains unverified. The Audit gap-analysis client currently sends a tenant header alone and needs authenticated delegation before it can call connected RAG.
 
 ## Verification
 
@@ -32,7 +50,7 @@ mvn -pl rag-query-service test
 The unit suite requires no database or paid API credentials. For the optional pgvector test, use a **disposable** PostgreSQL 16 database with the pgvector extension available. Load `src/test/resources/pgvector-fixture.sql` once with `psql -v ON_ERROR_STOP=1 -f` and the database connection parameters. Set `RAG_PGVECTOR_IT_URL`, `RAG_PGVECTOR_IT_USER` and `RAG_PGVECTOR_IT_PASSWORD` for that database. Then run:
 
 ```powershell
-mvn -pl rag-query-service "-Dtest=PgVectorRankedChunkRetrieverIT" test
+mvn -pl rag-query-service "-Dtest=PgVectorRankedChunkRetrieverIT,ConnectedRagQueryIT" test
 ```
 
-The test queries actual pgvector inside a read-only transaction and supplies a fixed test vector in place of the external embedding call. It checks ranking, typed metadata, time-zone-equivalent timestamps, and access scope against the seeded fixture.
+The integration tests query actual pgvector in read-only transactions with fixed embeddings. They check ranking, typed metadata, time-zone-equivalent timestamps, access scope, and the connected MVC endpoint with a signed JWT.
