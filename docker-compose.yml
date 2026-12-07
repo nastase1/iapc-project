@@ -1,0 +1,100 @@
+# EduPulse AI: the whole system with one command.
+#
+#   1. copy .env.example to .env and fill in the values (.env is ignored by git)
+#   2. docker compose up --build
+#
+# Start order: database -> gateway (hosts Eureka) -> rag-query-service and audit-analytics-service.
+# Only the gateway (8080) and the database (5434, for psql/Postman checks) are published; the other
+# services are reachable only through the gateway or by Eureka service name inside the network.
+
+name: edupulse
+
+x-db: &db
+  SPRING_DATASOURCE_URL: jdbc:postgresql://pgvector:5432/edupulse_db
+  SPRING_DATASOURCE_USERNAME: postgres
+  SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+
+services:
+  pgvector:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: edupulse_db
+    ports:
+      - "5434:5432"
+    volumes:
+      - pgvector-data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d edupulse_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  gateway-ingestion-service:
+    build:
+      context: .
+      dockerfile: gateway-ingestion-service/Dockerfile
+    image: edupulse/gateway-ingestion-service:1.0.0
+    environment:
+      <<: *db
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in .env}
+    ports:
+      - "8080:8080"
+    depends_on:
+      pgvector:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8080'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
+  rag-query-service:
+    build:
+      context: .
+      dockerfile: rag-query-service/Dockerfile
+    image: edupulse/rag-query-service:1.0.0
+    environment:
+      <<: *db
+      SPRING_PROFILES_ACTIVE: connected
+      RAG_INTERNAL_RETRIEVAL_ENABLED: "true"
+      EUREKA_CLIENT_ENABLED: "true"
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://gateway-ingestion-service:8080/eureka/
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in .env}
+      RAG_AUDIT_SERVICE_KEY: ${RAG_AUDIT_SERVICE_KEY:?set RAG_AUDIT_SERVICE_KEY in .env}
+    depends_on:
+      pgvector:
+        condition: service_healthy
+      gateway-ingestion-service:
+        condition: service_healthy
+
+  audit-analytics-service:
+    build:
+      context: .
+      dockerfile: audit-analytics-service/Dockerfile
+    image: edupulse/audit-analytics-service:1.0.0
+    environment:
+      EUREKA_URL: http://gateway-ingestion-service:8080/eureka/
+      DB_URL: jdbc:postgresql://pgvector:5432/edupulse_db
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in .env}
+      RAG_AUDIT_SERVICE_KEY: ${RAG_AUDIT_SERVICE_KEY:?set RAG_AUDIT_SERVICE_KEY in .env}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+    depends_on:
+      pgvector:
+        condition: service_healthy
+      gateway-ingestion-service:
+        condition: service_healthy
+
+volumes:
+  pgvector-data:
+    # reuses the volume created by docker/postgres/pgvector.yml, so documents already ingested are kept
+    name: postgres_pgvector-data

@@ -651,6 +651,29 @@ Expect HTTP 200 with `query`, `expandedQuery`, `appliedFilters`, `tenantId`, `an
 
 ## 🚀 Getting Started
 
+### Everything in Docker (one command)
+
+`docker-compose.yml` starts the database, the gateway (which hosts Eureka), `rag-query-service` and `audit-analytics-service`, in that order. Only the gateway (`8080`) and the database (`5434`) are published; the other services are reachable through the gateway or by their Eureka name.
+
+```powershell
+Copy-Item .env.example .env      # then fill in the values; .env is ignored by git
+docker compose up --build        # first build takes several minutes
+```
+
+| `.env` variable | Meaning |
+| :--- | :--- |
+| `DB_PASSWORD` | Database password, used by the database and every service. **If you reuse an existing database volume it must be the password that volume was created with** (`postgres` for the volume created by `docker/postgres/pgvector.yml`) |
+| `JWT_SECRET` | HMAC secret, at least 32 characters, the same for every service |
+| `OPENAI_API_KEY` | Embeddings, query expansion and answer generation |
+| `RAG_AUDIT_SERVICE_KEY` | 43 to 128 characters from `A-Za-z0-9_-`; lets the audit service call rag-query-service's internal endpoint |
+| `RERANK_API_KEY` | Optional, Cohere key; empty = reranker off |
+
+The compose file reuses the Docker volume `postgres_pgvector-data` created by `docker/postgres/pgvector.yml`, so documents already ingested are kept. Stop the standalone container first (`docker compose -f docker/postgres/pgvector.yml down`, without `-v`), because both use port `5434`. Stop the services you started by hand as well: they use ports `8080` to `8082`. The Postman and PowerShell steps from "Quick Test" below work unchanged against `http://localhost:8080`.
+
+To reset everything including the data: `docker compose down -v` (this deletes the shared volume).
+
+### Manual start (without Docker for the services)
+
 ### 1. Start the Database (PostgreSQL + pgvector)
 ```powershell
 docker compose -f docker/postgres/pgvector.yml up -d
