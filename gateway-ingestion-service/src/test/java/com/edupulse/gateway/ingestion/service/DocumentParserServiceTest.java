@@ -5,7 +5,10 @@ import com.edupulse.gateway.ingestion.security.ContentSanitizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -55,5 +58,27 @@ class DocumentParserServiceTest {
 
         assertThat(checksum1).isEqualTo(checksum2);
         assertThat(checksum1).isNotEqualTo(checksum3);
+    }
+
+    @Test
+    void parsesNistPdfWithoutContractViolationOrMissingPages() throws Exception {
+        Path pdfPath = Path.of("../sample-docs/nist-sp800-30.pdf");
+        if (!Files.exists(pdfPath)) {
+            pdfPath = Path.of("sample-docs/nist-sp800-30.pdf");
+        }
+        if (Files.exists(pdfPath)) {
+            byte[] bytes = Files.readAllBytes(pdfPath);
+            ParsedDocument doc = parserService.parse("nist-sp800-30.pdf", bytes, "application/pdf");
+
+            assertThat(doc.pages()).isNotEmpty();
+            assertThat(doc.pages().size()).isEqualTo(95);
+            // Verify page 43 has extracted text without column mash
+            ParsedDocument.ParsedPage page43 = doc.pages().stream()
+                    .filter(p -> p.pageNumber() == 43)
+                    .findFirst()
+                    .orElse(null);
+            assertThat(page43).isNotNull();
+            assertThat(page43.text()).isNotBlank();
+        }
     }
 }

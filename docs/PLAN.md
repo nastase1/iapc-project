@@ -20,12 +20,11 @@ Task 1-urile sunt acoperite: S1T1 și S2T1 (Teo), S3T1 (Elena), S4T1 (Nicol).
 |---|---|---|
 | **Teo** | 1. S1 T1 PDF ingestion (prioritate maximă) | Chunks cu metadate complete în pgvector, configurabile, fără duplicate la re-rulare. **Gata până miercuri 25 nov.** |
 | | 2. S1 T2 Update (checksum) | Detectare schimbare și înlocuire atomică. |
-| **Elena** | 1. S3 T2 Query normalization | Reguli precompilate, test ReDoS, tabel de 15+ cazuri. |
-| | 2. S3 T3 Acronym expansion | Dicționar în fișier extern, word boundaries. |
-| | 3. S3 T1 Safe metadata filtering | Parsare filtre, whitelist, eroare 400. Începe cu date mock, apoi conectează la datele lui Teo. |
-| **Nicol** | 1. S2 T4 Security | Validator URL ca modul separat (SSRF, allowlist, HTTPS, timeout, limită mărime, content-type, strip scripturi) + teste negative. |
-| | 2. S4 T4 skeleton | Harness de evaluare (o comandă, recall@k, MRR) + golden set parțial. |
-| | 3. S4 T2 Neighbor stitching | Logică și teste pe date mock; conectare la `chunk_index` real după S1 T1. |
+| **Elena** | 1. S3 T1 Safe metadata filtering | Parsare filtre, whitelist, eroare 400. Începe cu date mock, apoi conectează la datele lui Teo. |
+| | 2. S3 T2 Query normalization | Reguli precompilate, test ReDoS, tabel de 15+ cazuri. |
+| | 3. S3 T3 Acronym expansion | Dicționar în fișier extern, word boundaries. |
+| **Nicol** | 1. S4 T4 skeleton | Harness de evaluare (o comandă, recall@k, MRR) + golden set parțial. |
+| | 2. S4 T2 Neighbor stitching | Logică și teste pe date mock; conectare la `chunk_index` real după S1 T1. |
 
 **Checkpoint vineri 27 nov:** pipeline-ul minim merge cap-coadă (upload → chunks → query simplu); fiecare are cel puțin un task închis cu teste.
 
@@ -33,12 +32,10 @@ Task 1-urile sunt acoperite: S1T1 și S2T1 (Teo), S3T1 (Elena), S4T1 (Nicol).
 
 | Cine | Ordine | Livrabil |
 |---|---|---|
-| **Teo** | 1. S1 T3 Delete + S1 T4 Manifest/reindex | Orphan check, script de reconciliere, re-index cu alt model. |
-| | 2. S2 T1 Internet ingestion | Pagină web, PDF remote, docs de repo; folosește validatorul lui Nicol; eșecul unei surse nu oprește batch-ul. |
-| | 3. S2 T3 Automation | Watcher sub 30 s, webhook HMAC (401 la semnătură invalidă), dedupe, retry cu backoff. |
-| **Elena** | 1. S2 T2 Versioning | `is_latest`, `valid_from`, parametrul `version`, test cu două versiuni. |
-| | 2. S3 T4 Multi-query expander | RRF, fallback la query-ul original, latență/cost măsurate, recall@k vs baseline. |
-| | 3. Colecție Postman | Demonstrează filtrele AND/OR de la S3 T1. |
+| **Teo** | 1. S2 T1 Internet ingestion | Pagină web, PDF remote, docs de repo; folosește validatorul lui Nicol; eșecul unei surse nu oprește batch-ul. |
+| | 2. S2 T2 Versioning | `is_latest`, `valid_from`, parametrul `version`, test cu două versiuni. |
+| **Elena** | 1. S3 T4 Multi-query expander | RRF, fallback la query-ul original, latență/cost măsurate, recall@k vs baseline. |
+| | 2. Colecție Postman | Demonstrează filtrele AND/OR de la S3 T1. |
 | **Nicol** | 1. S4 T1 Reranker | Top-N 20 → top-k 5, model pinned, fallback la ordinea originală, MRR înainte/după. |
 | | 2. S4 T3 Citations & grounding | Header per context block, prompt „doar din context", prag de similaritate, 10 întrebări out-of-scope refuzate. |
 | | 3. S4 T4 Golden set final | 30+ perechi incl. fără răspuns, raport baseline commit-uit. |

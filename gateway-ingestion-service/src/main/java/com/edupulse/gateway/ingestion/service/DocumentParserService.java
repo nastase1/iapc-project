@@ -3,15 +3,17 @@ package com.edupulse.gateway.ingestion.service;
 import com.edupulse.gateway.ingestion.model.ParsedDocument;
 import com.edupulse.gateway.ingestion.model.ParsedDocument.ParsedPage;
 import com.edupulse.gateway.ingestion.security.ContentSanitizer;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.reader.pdf.PagePdfDocumentReader;
 import org.springframework.ai.reader.tika.TikaDocumentReader;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
 
-import java.io.InputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -58,21 +60,42 @@ public class DocumentParserService {
     }
 
     private List<ParsedPage> parsePdf(byte[] content) {
-        ByteArrayResource resource = new ByteArrayResource(content);
-        PagePdfDocumentReader reader = new PagePdfDocumentReader(resource);
-        List<Document> docs = reader.read();
-
         List<ParsedPage> pages = new ArrayList<>();
-        int pageNum = 1;
-        for (Document doc : docs) {
-            Object pageMeta = doc.getMetadata().get("page_number");
-            int p = (pageMeta instanceof Number n) ? n.intValue() : pageNum;
-            String text = doc.getText();
-            if (text != null && !text.isBlank()) {
-                pages.add(new ParsedPage(p, text.trim()));
+        try (PDDocument document = Loader.loadPDF(content)) {
+            int numberOfPages = document.getNumberOfPages();
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
+
+            for (int pageNum = 1; pageNum <= numberOfPages; pageNum++) {
+                try {
+                    stripper.setStartPage(pageNum);
+                    stripper.setEndPage(pageNum);
+                    String pageText = stripper.getText(document);
+                    if (pageText != null && !pageText.isBlank()) {
+                        pages.add(new ParsedPage(pageNum, pageText.trim()));
+                    }
+                } catch (Exception pageEx) {
+                    log.warn("Failed extracting text on PDF page {} using position-based stripper: {}. Trying line-by-line fallback.",
+                            pageNum, pageEx.getMessage());
+                    try {
+                        PDFTextStripper fallbackStripper = new PDFTextStripper();
+                        fallbackStripper.setSortByPosition(false);
+                        fallbackStripper.setStartPage(pageNum);
+                        fallbackStripper.setEndPage(pageNum);
+                        String fallbackText = fallbackStripper.getText(document);
+                        if (fallbackText != null && !fallbackText.isBlank()) {
+                            pages.add(new ParsedPage(pageNum, fallbackText.trim()));
+                        }
+                    } catch (Exception fallbackEx) {
+                        log.error("Could not extract text on PDF page {}: {}", pageNum, fallbackEx.getMessage());
+                    }
+                }
             }
-            pageNum++;
+        } catch (IOException e) {
+            log.warn("Failed loading PDF document via PDFBox: {}. Falling back to plain text reader.", e.getMessage());
+            return parsePlainText(content);
         }
+
         if (pages.isEmpty()) {
             pages.add(new ParsedPage(1, ""));
         }
